@@ -79,18 +79,7 @@ public class FloatingOverlayService extends Service {
     private MediaPlayer musicPlayer;
     private final ArrayList<String> musicUris = new ArrayList<>();
     private int currentMusicIndex = -1;
-    private AudioManager audioManager;
-    private final AudioManager.OnAudioFocusChangeListener audioFocusListener = change -> {
-        if (musicPlayer == null) return;
-        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-            if (musicPlayer.isPlaying()) musicPlayer.pause();
-            handler.post(() -> updateMusicControls("Áudio pausado por outra reprodução."));
-        } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
-            try { musicPlayer.setVolume(1f, 1f); } catch (Exception ignored) { }
-        } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
-            try { musicPlayer.setVolume(0.25f, 0.25f); } catch (Exception ignored) { }
-        }
-    };
+
     private boolean panelOpen;
     private volatile boolean downloadRunning;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -115,7 +104,6 @@ public class FloatingOverlayService extends Service {
         super.onCreate();
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         createNotificationChannel();
-        audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
         loadMusicPlaylist();
         startForeground(NOTIFICATION_ID, buildNotification());
         showBubble();
@@ -610,10 +598,17 @@ public class FloatingOverlayService extends Service {
             ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
         String title = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
             ? musicDisplayName(musicUris.get(currentMusicIndex)) : "Reprodutor MEDIABOX";
+        Intent stop = new Intent(this, FloatingOverlayService.class);
+        stop.setAction(ACTION_STOP);
+        PendingIntent stopPending = PendingIntent.getService(this, 4104, stop,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         notice.setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle("MEDIABOX • " + title)
             .setContentText(musicPlayer != null && musicPlayer.isPlaying() ? "Reproduzindo em segundo plano" : "Reprodutor pronto")
-            .setOngoing(true);
+            .setOngoing(true)
+            .addAction(new Notification.Action.Builder(
+                android.R.drawable.ic_menu_close_clear_cancel, "Desativar", stopPending
+            ).build());
         manager.notify(NOTIFICATION_ID, notice.build());
     }
 
