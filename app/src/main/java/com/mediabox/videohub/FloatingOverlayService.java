@@ -1,5 +1,7 @@
 package com.mediabox.videohub;
 
+// MEDIABOX music player: floating tab and background audio playback.
+
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.app.Notification;
