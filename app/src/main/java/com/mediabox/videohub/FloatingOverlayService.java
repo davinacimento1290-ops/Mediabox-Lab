@@ -536,14 +536,7 @@ public class FloatingOverlayService extends Service {
         stopMusicPlayerOnly();
         currentMusicIndex = index;
         try {
-            if (audioManager != null) {
-                int focus = audioManager.requestAudioFocus(audioFocusListener,
-                    AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
-                if (focus != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                    setMusicStatus("A reprodução está aguardando foco de áudio.");
-                    return;
-                }
-            }
+            // Não solicita foco de áudio: permite que o som da música se misture ao áudio do jogo.
             musicPlayer = new MediaPlayer();
             musicPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
             musicPlayer.setDataSource(this, Uri.parse(musicUris.get(index)));
@@ -608,9 +601,6 @@ public class FloatingOverlayService extends Service {
 
     private void stopMusicPlayback() {
         stopMusicPlayerOnly();
-        if (audioManager != null) {
-            try { audioManager.abandonAudioFocus(audioFocusListener); } catch (Exception ignored) { }
-        }
     }
 
     private void updateForegroundMusicNotification() {
