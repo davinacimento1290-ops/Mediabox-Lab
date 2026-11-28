@@ -15,7 +15,7 @@ name: MEDIABOX Android APK
       - 'gradle.properties'
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: mediabox-android-apk
@@ -89,3 +89,20 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publicar Release no GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: mediabox-build-${{ github.run_number }}
+          name: MEDIABOX — Reprodutor (Build ${{ github.run_number }})
+          body: |
+            **MEDIABOX Android — Reprodutor de músicas**
+
+            - APK Android compilado e validado pelo GitHub Actions.
+            - Inclui a aba Reprodutor no painel flutuante.
+            - Selecione arquivos de áudio do celular e controle a reprodução pelo painel.
+            
+            Este é um APK de depuração assinado pelo processo de build do GitHub Actions.
+          draft: false
+          prerelease: false
+          files: app/build/outputs/apk/debug/app-debug.apk
