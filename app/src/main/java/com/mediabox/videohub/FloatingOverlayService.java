@@ -8,6 +8,11 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.provider.OpenableColumns;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -37,6 +42,7 @@ import android.widget.MediaController;
 import android.widget.Toast;
 
 import org.json.JSONObject;
+import org.json.JSONArray;
 
 import java.io.BufferedReader;
 import java.io.InputStream;
@@ -44,11 +50,13 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class FloatingOverlayService extends Service {
     public static final String ACTION_STOP = "com.mediabox.videohub.FLOATING_STOP";
+    public static final String ACTION_ADD_TRACKS = "com.mediabox.videohub.ADD_MUSIC_TRACKS";
     private static final String BASE_URL = "https://mediabox-lab-staging.up.railway.app";
     private static final String CHANNEL_ID = "mediabox_floating_downloader";
     private static final int NOTIFICATION_ID = 4103;
@@ -64,6 +72,25 @@ public class FloatingOverlayService extends Service {
     private Button previewButton;
     private Button downloadButton;
     private VideoView videoPreview;
+    private LinearLayout playerContent;
+    private LinearLayout playlistContainer;
+    private TextView musicStatus;
+    private Button musicPlayButton;
+    private MediaPlayer musicPlayer;
+    private final ArrayList<String> musicUris = new ArrayList<>();
+    private int currentMusicIndex = -1;
+    private AudioManager audioManager;
+    private final AudioManager.OnAudioFocusChangeListener audioFocusListener = change -> {
+        if (musicPlayer == null) return;
+        if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            if (musicPlayer.isPlaying()) musicPlayer.pause();
+            handler.post(() -> updateMusicControls("Áudio pausado por outra reprodução."));
+        } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
+            try { musicPlayer.setVolume(1f, 1f); } catch (Exception ignored) { }
+        } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+            try { musicPlayer.setVolume(0.25f, 0.25f); } catch (Exception ignored) { }
+        }
+    };
     private boolean panelOpen;
     private volatile boolean downloadRunning;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -88,6 +115,8 @@ public class FloatingOverlayService extends Service {
         super.onCreate();
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         createNotificationChannel();
+        audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+        loadMusicPlaylist();
         startForeground(NOTIFICATION_ID, buildNotification());
         showBubble();
     }
@@ -95,8 +124,22 @@ public class FloatingOverlayService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            stopMusicPlayback();
             stopSelf();
             return START_NOT_STICKY;
+        }
+        if (intent != null && ACTION_ADD_TRACKS.equals(intent.getAction())) {
+            ArrayList<String> incoming = intent.getStringArrayListExtra("music_uris");
+            if (incoming != null) {
+                for (String uri : incoming) {
+                    if (uri != null && uri.startsWith("content://") && !musicUris.contains(uri)) musicUris.add(uri);
+                }
+                persistMusicPlaylist();
+                handler.post(() -> {
+                    if (panelOpen) renderMusicPlaylist();
+                    updateMusicControls(musicUris.size() + " música(s) na biblioteca.");
+                });
+            }
         }
         return START_STICKY;
     }
@@ -241,9 +284,26 @@ public class FloatingOverlayService extends Service {
         header.addView(close, new LinearLayout.LayoutParams(dp(46), dp(42)));
         card.addView(header);
 
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setBackground(background(Color.rgb(12, 24, 42), Color.rgb(39, 74, 108), 14));
+        Button downloadTab = button("⬇  Baixar");
+        Button musicTab = button("♫  Reprodutor");
+        LinearLayout.LayoutParams tabParams = new LinearLayout.LayoutParams(0, dp(44), 1);
+        tabParams.rightMargin = dp(5);
+        tabs.addView(downloadTab, tabParams);
+        LinearLayout.LayoutParams musicTabParams = new LinearLayout.LayoutParams(0, dp(44), 1);
+        musicTabParams.leftMargin = dp(5);
+        tabs.addView(musicTab, musicTabParams);
+        card.addView(tabs);
+
+        LinearLayout downloaderContent = new LinearLayout(this);
+        downloaderContent.setOrientation(LinearLayout.VERTICAL);
+        card.addView(downloaderContent);
+
         TextView subtitle = text("DOWNLOADER FLUTUANTE", 10, Color.rgb(145, 166, 194), true);
         LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(-1, dp(24));
-        card.addView(subtitle, subParams);
+        downloaderContent.addView(subtitle, subParams);
 
         linkInput = new EditText(this);
         linkInput.setSingleLine(true);
@@ -256,7 +316,7 @@ public class FloatingOverlayService extends Service {
         linkInput.setBackground(background(Color.rgb(14, 27, 45), Color.rgb(45, 66, 94), 12));
         LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(-1, dp(52));
         inputParams.topMargin = dp(8);
-        card.addView(linkInput, inputParams);
+        downloaderContent.addView(linkInput, inputParams);
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -270,33 +330,101 @@ public class FloatingOverlayService extends Service {
         downloadParams.topMargin = dp(10);
         downloadParams.leftMargin = dp(5);
         actions.addView(downloadButton, downloadParams);
-        card.addView(actions);
+        downloaderContent.addView(actions);
 
         titleText = text("Prévia do vídeo aparecerá aqui", 12, Color.rgb(190, 205, 225), true);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(-1, dp(34));
         titleParams.topMargin = dp(10);
-        card.addView(titleText, titleParams);
+        downloaderContent.addView(titleText, titleParams);
 
         videoPreview = new VideoView(this);
         videoPreview.setBackgroundColor(Color.BLACK);
         LinearLayout.LayoutParams videoParams = new LinearLayout.LayoutParams(-1, dp(174));
         videoParams.topMargin = dp(4);
-        card.addView(videoPreview, videoParams);
+        downloaderContent.addView(videoPreview, videoParams);
 
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
         progressBar.setProgress(0);
         LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(-1, dp(8));
         progressParams.topMargin = dp(12);
-        card.addView(progressBar, progressParams);
+        downloaderContent.addView(progressBar, progressParams);
 
         statusText = text("Cole um link para começar.", 11, Color.rgb(145, 166, 194), false);
         LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(-1, dp(42));
         statusParams.topMargin = dp(5);
-        card.addView(statusText, statusParams);
+        downloaderContent.addView(statusText, statusParams);
 
         previewButton.setOnClickListener(v -> carregarPrevia());
         downloadButton.setOnClickListener(v -> iniciarFluxoDownload());
+
+
+        playerContent = new LinearLayout(this);
+        playerContent.setOrientation(LinearLayout.VERTICAL);
+        playerContent.setVisibility(View.GONE);
+        TextView playerHeading = text("SUA MÚSICA, SEU JOGO", 16, Color.rgb(103, 232, 249), true);
+        LinearLayout.LayoutParams playerHeadingParams = new LinearLayout.LayoutParams(-1, dp(34));
+        playerHeadingParams.topMargin = dp(12);
+        playerContent.addView(playerHeading, playerHeadingParams);
+        TextView playerHint = text("Adicione arquivos de áudio do celular e continue ouvindo com o painel minimizado.", 11, Color.rgb(160, 180, 205), false);
+        playerContent.addView(playerHint, new LinearLayout.LayoutParams(-1, dp(42)));
+
+        Button addMusicButton = button("+  ADICIONAR MÚSICAS");
+        LinearLayout.LayoutParams addMusicParams = new LinearLayout.LayoutParams(-1, dp(48));
+        addMusicParams.topMargin = dp(8);
+        playerContent.addView(addMusicButton, addMusicParams);
+        addMusicButton.setOnClickListener(v -> abrirSeletorDeMusicas());
+
+        LinearLayout musicControls = new LinearLayout(this);
+        musicControls.setGravity(Gravity.CENTER);
+        musicControls.setOrientation(LinearLayout.HORIZONTAL);
+        Button previousMusicButton = button("|◀");
+        musicPlayButton = button("▶  Reproduzir");
+        Button nextMusicButton = button("▶|");
+        LinearLayout.LayoutParams controlSide = new LinearLayout.LayoutParams(0, dp(48), 1);
+        controlSide.setMargins(dp(3), dp(10), dp(3), dp(4));
+        musicControls.addView(previousMusicButton, controlSide);
+        LinearLayout.LayoutParams controlMain = new LinearLayout.LayoutParams(0, dp(48), 1.6f);
+        controlMain.setMargins(dp(3), dp(10), dp(3), dp(4));
+        musicControls.addView(musicPlayButton, controlMain);
+        LinearLayout.LayoutParams controlNext = new LinearLayout.LayoutParams(0, dp(48), 1);
+        controlNext.setMargins(dp(3), dp(10), dp(3), dp(4));
+        musicControls.addView(nextMusicButton, controlNext);
+        playerContent.addView(musicControls);
+        previousMusicButton.setOnClickListener(v -> playPreviousMusic());
+        nextMusicButton.setOnClickListener(v -> playNextMusic());
+        musicPlayButton.setOnClickListener(v -> toggleMusicPlayback());
+
+        musicStatus = text("Nenhuma música selecionada.", 11, Color.rgb(145, 166, 194), false);
+        LinearLayout.LayoutParams musicStatusParams = new LinearLayout.LayoutParams(-1, dp(38));
+        musicStatusParams.topMargin = dp(5);
+        playerContent.addView(musicStatus, musicStatusParams);
+
+        TextView libraryTitle = text("MINHA BIBLIOTECA", 10, Color.rgb(103, 232, 249), true);
+        LinearLayout.LayoutParams libraryTitleParams = new LinearLayout.LayoutParams(-1, dp(26));
+        libraryTitleParams.topMargin = dp(6);
+        playerContent.addView(libraryTitle, libraryTitleParams);
+        playlistContainer = new LinearLayout(this);
+        playlistContainer.setOrientation(LinearLayout.VERTICAL);
+        ScrollView playlistScroll = new ScrollView(this);
+        playlistScroll.setFillViewport(false);
+        playlistScroll.setVerticalScrollBarEnabled(true);
+        playlistScroll.addView(playlistContainer, new ScrollView.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams playlistParams = new LinearLayout.LayoutParams(-1, dp(190));
+        playerContent.addView(playlistScroll, playlistParams);
+        card.addView(playerContent);
+
+        downloadTab.setOnClickListener(v -> {
+            downloaderContent.setVisibility(View.VISIBLE);
+            playerContent.setVisibility(View.GONE);
+        });
+        musicTab.setOnClickListener(v -> {
+            downloaderContent.setVisibility(View.GONE);
+            playerContent.setVisibility(View.VISIBLE);
+            renderMusicPlaylist();
+        });
+        renderMusicPlaylist();
+        updateMusicControls(null);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -320,6 +448,183 @@ public class FloatingOverlayService extends Service {
         params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
         try { windowManager.addView(panel, params); }
         catch (Exception e) { panelOpen = false; panel = null; }
+    }
+
+    private void abrirSeletorDeMusicas() {
+        try {
+            Intent picker = new Intent(this, MusicPickerActivity.class);
+            picker.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(picker);
+        } catch (Exception e) {
+            setMusicStatus("Não foi possível abrir os arquivos: " + e.getMessage());
+        }
+    }
+
+    private void loadMusicPlaylist() {
+        musicUris.clear();
+        SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
+        try {
+            JSONArray saved = new JSONArray(prefs.getString("playlist", "[]"));
+            for (int i = 0; i < saved.length(); i++) {
+                String uri = saved.optString(i, "");
+                if (uri.startsWith("content://")) musicUris.add(uri);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void persistMusicPlaylist() {
+        JSONArray saved = new JSONArray();
+        for (String uri : musicUris) saved.put(uri);
+        getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+            .putString("playlist", saved.toString()).apply();
+    }
+
+    private String musicDisplayName(String uriString) {
+        Uri uri = Uri.parse(uriString);
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (index >= 0) return cursor.getString(index);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+        String last = uri.getLastPathSegment();
+        return last == null ? "Arquivo de áudio" : last;
+    }
+
+    private void renderMusicPlaylist() {
+        if (playlistContainer == null) return;
+        playlistContainer.removeAllViews();
+        if (musicUris.isEmpty()) {
+            TextView empty = text("Sua lista está vazia. Toque em Adicionar músicas.", 11, Color.rgb(145, 166, 194), false);
+            empty.setPadding(dp(8), dp(14), dp(8), dp(14));
+            playlistContainer.addView(empty);
+            return;
+        }
+        for (int i = 0; i < musicUris.size(); i++) {
+            final int index = i;
+            TextView item = text((i == currentMusicIndex ? "♫  " : "♪  ") + musicDisplayName(musicUris.get(i)),
+                12, i == currentMusicIndex ? Color.rgb(103, 232, 249) : Color.WHITE, i == currentMusicIndex);
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(dp(10), 0, dp(8), 0);
+            item.setBackground(background(Color.rgb(14, 27, 45), Color.rgb(37, 57, 82), 10));
+            LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(-1, dp(44));
+            itemParams.bottomMargin = dp(6);
+            playlistContainer.addView(item, itemParams);
+            item.setOnClickListener(v -> playMusic(index));
+        }
+    }
+
+    private void setMusicStatus(String message) {
+        if (musicStatus != null) musicStatus.setText(message);
+    }
+
+    private void updateMusicControls(String message) {
+        if (message != null) setMusicStatus(message);
+        if (musicPlayButton != null) {
+            musicPlayButton.setText(musicPlayer != null && musicPlayer.isPlaying() ? "Ⅱ  Pausar" : "▶  Reproduzir");
+        }
+        if (panelOpen && playerContent != null && playerContent.getVisibility() == View.VISIBLE) renderMusicPlaylist();
+    }
+
+    private void playMusic(int index) {
+        if (index < 0 || index >= musicUris.size()) return;
+        stopMusicPlayerOnly();
+        currentMusicIndex = index;
+        try {
+            if (audioManager != null) {
+                int focus = audioManager.requestAudioFocus(audioFocusListener,
+                    AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+                if (focus != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    setMusicStatus("A reprodução está aguardando foco de áudio.");
+                    return;
+                }
+            }
+            musicPlayer = new MediaPlayer();
+            musicPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            musicPlayer.setDataSource(this, Uri.parse(musicUris.get(index)));
+            musicPlayer.setOnPreparedListener(mp -> {
+                mp.start();
+                updateMusicControls("Tocando: " + musicDisplayName(musicUris.get(currentMusicIndex)));
+                updateForegroundMusicNotification();
+            });
+            musicPlayer.setOnCompletionListener(mp -> playNextMusic());
+            musicPlayer.setOnErrorListener((mp, what, extra) -> {
+                setMusicStatus("Não foi possível reproduzir este arquivo de áudio.");
+                stopMusicPlayerOnly();
+                return true;
+            });
+            setMusicStatus("Carregando: " + musicDisplayName(musicUris.get(index)));
+            musicPlayer.prepareAsync();
+            renderMusicPlaylist();
+        } catch (Exception e) {
+            stopMusicPlayerOnly();
+            setMusicStatus("Falha ao abrir áudio: " + e.getMessage());
+        }
+    }
+
+    private void toggleMusicPlayback() {
+        if (musicPlayer != null) {
+            try {
+                if (musicPlayer.isPlaying()) {
+                    musicPlayer.pause();
+                    updateMusicControls("Pausado: " + musicDisplayName(musicUris.get(currentMusicIndex)));
+                } else {
+                    musicPlayer.start();
+                    updateMusicControls("Tocando: " + musicDisplayName(musicUris.get(currentMusicIndex)));
+                }
+                updateForegroundMusicNotification();
+                return;
+            } catch (Exception ignored) { }
+        }
+        if (currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()) playMusic(currentMusicIndex);
+        else if (!musicUris.isEmpty()) playMusic(0);
+        else setMusicStatus("Adicione músicas para começar.");
+    }
+
+    private void playNextMusic() {
+        if (musicUris.isEmpty()) { setMusicStatus("Sua biblioteca está vazia."); return; }
+        int next = currentMusicIndex < 0 ? 0 : (currentMusicIndex + 1) % musicUris.size();
+        playMusic(next);
+    }
+
+    private void playPreviousMusic() {
+        if (musicUris.isEmpty()) { setMusicStatus("Sua biblioteca está vazia."); return; }
+        int previous = currentMusicIndex <= 0 ? musicUris.size() - 1 : currentMusicIndex - 1;
+        playMusic(previous);
+    }
+
+    private void stopMusicPlayerOnly() {
+        if (musicPlayer != null) {
+            try { musicPlayer.setOnCompletionListener(null); musicPlayer.stop(); } catch (Exception ignored) { }
+            try { musicPlayer.release(); } catch (Exception ignored) { }
+            musicPlayer = null;
+        }
+    }
+
+    private void stopMusicPlayback() {
+        stopMusicPlayerOnly();
+        if (audioManager != null) {
+            try { audioManager.abandonAudioFocus(audioFocusListener); } catch (Exception ignored) { }
+        }
+    }
+
+    private void updateForegroundMusicNotification() {
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (manager == null) return;
+        Notification.Builder notice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
+        String title = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
+            ? musicDisplayName(musicUris.get(currentMusicIndex)) : "Reprodutor MEDIABOX";
+        notice.setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("MEDIABOX • " + title)
+            .setContentText(musicPlayer != null && musicPlayer.isPlaying() ? "Reproduzindo em segundo plano" : "Reprodutor pronto")
+            .setOngoing(true);
+        manager.notify(NOTIFICATION_ID, notice.build());
     }
 
     private void carregarPrevia() {
@@ -517,6 +822,7 @@ public class FloatingOverlayService extends Service {
         panelOpen = false;
         linkInput = null; statusText = null; titleText = null;
         progressBar = null; previewButton = null; downloadButton = null;
+        playerContent = null; playlistContainer = null; musicStatus = null; musicPlayButton = null;
     }
 
     @Override public void onDestroy() {
@@ -526,6 +832,7 @@ public class FloatingOverlayService extends Service {
             bubble = null;
         }
         network.shutdownNow();
+        stopMusicPlayback();
         super.onDestroy();
     }
 
