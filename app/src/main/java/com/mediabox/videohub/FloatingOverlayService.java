@@ -109,6 +109,7 @@ public class FloatingOverlayService extends Service {
     private LinearLayout playlistContainer;
     private TextView musicStatus;
     private SeekBar musicSeekBar;
+    private SeekBar musicVolumeBar;
     private TextView playbackTimeText;
     private boolean userSeeking = false;
     private EditText musicSearchInput;
@@ -529,6 +530,20 @@ public class FloatingOverlayService extends Service {
                     catch (Exception error) { setMusicStatus("Não foi possível avançar nesta faixa."); }
                 }
             }
+        });
+        TextView volumeLabel = text("VOLUME DO REPRODUTOR", 10, Color.rgb(160, 180, 205), true);
+        playerLibraryScreen.addView(volumeLabel, new LinearLayout.LayoutParams(-1, dp(20)));
+        musicVolumeBar = new SeekBar(this);
+        musicVolumeBar.setMax(100);
+        int savedVolume = getSharedPreferences("mediabox_music", MODE_PRIVATE).getInt("player_volume", 80);
+        musicVolumeBar.setProgress(Math.max(0, Math.min(100, savedVolume)));
+        playerLibraryScreen.addView(musicVolumeBar, new LinearLayout.LayoutParams(-1, dp(30)));
+        musicVolumeBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                if (fromUser) applyMusicVolume(progress);
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { }
+            @Override public void onStopTrackingTouch(SeekBar bar) { }
         });
         previousMusicButton.setOnClickListener(v -> playPreviousMusic());
         nextMusicButton.setOnClickListener(v -> playNextMusic());
@@ -1801,6 +1816,33 @@ public class FloatingOverlayService extends Service {
         playMusic(musicUris.indexOf(playbackQueue.get(0)));
     }
 
+    private void applyMusicVolume(int percent) {
+        int safePercent = Math.max(0, Math.min(100, percent));
+        getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+            .putInt("player_volume", safePercent).apply();
+        if (musicPlayer != null) {
+            try {
+                float volume = safePercent / 100f;
+                musicPlayer.setVolume(volume, volume);
+            } catch (Exception error) {
+                setMusicStatus("Não foi possível alterar o volume desta faixa.");
+            }
+        }
+    }
+
+    private void applyPlaybackSpeed(float requestedSpeed) {
+        float safeSpeed = Math.max(0.5f, Math.min(2.0f, requestedSpeed));
+        getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+            .putFloat("playback_speed", safeSpeed).apply();
+        if (musicPlayer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                musicPlayer.setPlaybackParams(musicPlayer.getPlaybackParams().setSpeed(safeSpeed));
+            } catch (Exception error) {
+                setMusicStatus("A velocidade não pôde ser alterada neste momento.");
+            }
+        }
+    }
+
     private void attachMusicEqualizer(int audioSessionId) {
         if (musicEqualizer != null) {
             try { musicEqualizer.release(); } catch (Exception ignored) { }
@@ -1835,6 +1877,38 @@ public class FloatingOverlayService extends Service {
         } catch (Exception ignored) { }
     }
 
+    private void applyEqualizerPreset(String preset) {
+        if (musicEqualizer == null) return;
+        try {
+            short[] range = musicEqualizer.getBandLevelRange();
+            JSONObject saved = new JSONObject();
+            for (short band = 0; band < musicEqualizer.getNumberOfBands(); band++) {
+                int hz = musicEqualizer.getCenterFreq(band) / 1000;
+                float db = 0f;
+                if ("Graves".equals(preset)) {
+                    db = hz <= 250 ? 5f : hz <= 1000 ? 2.5f : hz >= 8000 ? 1f : 0f;
+                } else if ("Vocal".equals(preset)) {
+                    db = hz < 180 ? -2f : hz <= 1000 ? 1.5f : hz <= 4000 ? 3f : 0f;
+                } else if ("Agudos".equals(preset)) {
+                    db = hz < 250 ? -1.5f : hz >= 4000 ? 4f : hz >= 2000 ? 2f : 0f;
+                } else if ("Clássico".equals(preset)) {
+                    db = hz < 100 ? 2f : hz <= 500 ? 1f : hz >= 8000 ? 2f : 0f;
+                }
+                int requested = Math.round(db * 100f);
+                short level = (short) Math.max(range[0], Math.min(range[1], requested));
+                musicEqualizer.setBandLevel(band, level);
+                saved.put(String.valueOf(band), level);
+            }
+            getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+                .putString("equalizer_levels", saved.toString())
+                .putString("equalizer_preset", preset).apply();
+            setMusicStatus("Equalização aplicada: " + preset + ".");
+            buildEqualizerModule();
+        } catch (Exception error) {
+            setMusicStatus("Não foi possível aplicar o perfil de equalização.");
+        }
+    }
+
     private void buildEqualizerModule() {
         Button back = button("‹  Voltar à central");
         playerModuleScreen.addView(back, new LinearLayout.LayoutParams(-1, dp(42)));
@@ -1853,6 +1927,15 @@ public class FloatingOverlayService extends Service {
         TextView info = text("Processamento aplicado à sessão de áudio atual • " + bandCount + " bandas disponíveis no dispositivo",
             10, Color.rgb(160, 180, 205), false);
         playerModuleScreen.addView(info);
+        Button presets = button("Escolher perfil de equalização");
+        LinearLayout.LayoutParams presetParams = new LinearLayout.LayoutParams(-1, dp(42));
+        presetParams.topMargin = dp(8);
+        playerModuleScreen.addView(presets, presetParams);
+        presets.setOnClickListener(v -> new AlertDialog.Builder(this)
+            .setTitle("Perfis de equalização")
+            .setItems(new String[]{"Flat", "Graves", "Vocal", "Agudos", "Clássico"},
+                (dialog, which) -> applyEqualizerPreset(new String[]{"Flat", "Graves", "Vocal", "Agudos", "Clássico"}[which]))
+            .show());
         for (short band = 0; band < bandCount; band++) {
             final short bandIndex = band;
             int frequencyHz = musicEqualizer.getCenterFreq(band) / 1000;
@@ -2041,6 +2124,14 @@ public class FloatingOverlayService extends Service {
             musicPlayer.setDataSource(this, Uri.parse(musicUris.get(index)));
             musicPlayer.setOnPreparedListener(mp -> {
                 attachMusicEqualizer(mp.getAudioSessionId());
+                int savedVolume = getSharedPreferences("mediabox_music", MODE_PRIVATE).getInt("player_volume", 80);
+                float volume = Math.max(0, Math.min(100, savedVolume)) / 100f;
+                try { mp.setVolume(volume, volume); } catch (Exception ignored) { }
+                float savedSpeed = getSharedPreferences("mediabox_music", MODE_PRIVATE).getFloat("playback_speed", 1.0f);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    try { mp.setPlaybackParams(mp.getPlaybackParams().setSpeed(Math.max(0.5f, Math.min(2.0f, savedSpeed)))); }
+                    catch (Exception ignored) { }
+                }
                 if (pendingResumePosition > 0L) {
                     try { mp.seekTo((int) Math.min(Integer.MAX_VALUE, pendingResumePosition)); } catch (Exception ignored) { }
                     pendingResumePosition = 0L;
@@ -2577,6 +2668,26 @@ public class FloatingOverlayService extends Service {
         playerModuleScreen.addView(keepPosition, new LinearLayout.LayoutParams(-1, dp(52)));
         keepPosition.setOnCheckedChangeListener((button, checked) ->
             prefs.edit().putBoolean("save_playback_position", checked).apply());
+        TextView speedHeading = text("VELOCIDADE DE REPRODUÇÃO", 10, Color.rgb(160, 180, 205), true);
+        playerModuleScreen.addView(speedHeading, new LinearLayout.LayoutParams(-1, dp(22)));
+        SeekBar speedBar = new SeekBar(this);
+        speedBar.setMax(150);
+        float currentSpeed = prefs.getFloat("playback_speed", 1.0f);
+        speedBar.setProgress(Math.max(0, Math.min(150, Math.round((currentSpeed - 0.5f) * 100f))));
+        playerModuleScreen.addView(speedBar, new LinearLayout.LayoutParams(-1, dp(34)));
+        TextView speedValue = text(String.format(java.util.Locale.US, "%.2fx", currentSpeed), 11,
+            Color.rgb(103, 232, 249), true);
+        playerModuleScreen.addView(speedValue, new LinearLayout.LayoutParams(-1, dp(24)));
+        speedBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                float speed = 0.5f + progress / 100f;
+                speedValue.setText(String.format(java.util.Locale.US, "%.2fx", speed));
+                applyPlaybackSpeed(speed);
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { }
+            @Override public void onStopTrackingTouch(SeekBar bar) { }
+        });
         TextView note = text("A música não solicita foco de áudio exclusivo, permitindo a mistura com o áudio de jogos quando o Android e o outro aplicativo permitem.", 11,
             Color.rgb(170, 190, 215), false);
         note.setPadding(dp(8), dp(10), dp(8), dp(10));
@@ -2926,7 +3037,7 @@ public class FloatingOverlayService extends Service {
         progressBar = null; previewButton = null; downloadButton = null;
         playerContent = null; playerHome = null; playerLibraryScreen = null; playerModuleScreen = null;
         playlistContainer = null; musicStatus = null; musicPlayButton = null; musicSearchInput = null;
-        musicSeekBar = null; playbackTimeText = null; userSeeking = false;
+        musicSeekBar = null; musicVolumeBar = null; playbackTimeText = null; userSeeking = false;
         handler.removeCallbacks(playbackProgressTask);
     }
 
