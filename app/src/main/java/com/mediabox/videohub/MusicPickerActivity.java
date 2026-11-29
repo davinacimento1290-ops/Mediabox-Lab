@@ -17,8 +17,9 @@ public class MusicPickerActivity extends Activity {
         super.onCreate(savedInstanceState);
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         picker.addCategory(Intent.CATEGORY_OPENABLE);
-        picker.setType("audio/*");
-        picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        picker.setType("*/*");
+        picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "video/mp4"});
+        picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
         picker.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
         try {
             startActivityForResult(picker, REQUEST_AUDIO_FILES);
@@ -38,14 +39,8 @@ public class MusicPickerActivity extends Activity {
         }
 
         ArrayList<String> selected = new ArrayList<>();
-        if (data.getClipData() != null) {
-            for (int i = 0; i < data.getClipData().getItemCount(); i++) {
-                Uri uri = data.getClipData().getItemAt(i).getUri();
-                keepReadPermission(uri);
-                selected.add(uri.toString());
-            }
-        } else if (data.getData() != null) {
-            Uri uri = data.getData();
+        Uri uri = data.getData();
+        if (uri != null) {
             keepReadPermission(uri);
             selected.add(uri.toString());
         }
