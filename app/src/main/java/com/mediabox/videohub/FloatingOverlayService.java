@@ -16,6 +16,13 @@ import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.media.MediaMetadataRetriever;
 import android.media.audiofx.Equalizer;
+import android.media.audiofx.Visualizer;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.widget.CheckBox;
 import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -77,6 +84,9 @@ import java.util.concurrent.Executors;
 public class FloatingOverlayService extends Service {
     public static final String ACTION_STOP = "com.mediabox.videohub.FLOATING_STOP";
     public static final String ACTION_ADD_TRACKS = "com.mediabox.videohub.ADD_MUSIC_TRACKS";
+    public static final String ACTION_TOGGLE_PLAYBACK = "com.mediabox.videohub.TOGGLE_PLAYBACK";
+    public static final String ACTION_NEXT_TRACK = "com.mediabox.videohub.NEXT_TRACK";
+    public static final String ACTION_PREVIOUS_TRACK = "com.mediabox.videohub.PREVIOUS_TRACK";
     private static final String BASE_URL = "https://mediabox-lab-staging.up.railway.app";
     private static final String CHANNEL_ID = "mediabox_floating_downloader";
     private static final int NOTIFICATION_ID = 4103;
@@ -116,12 +126,28 @@ public class FloatingOverlayService extends Service {
     private boolean shuffleEnabled = false;
     private int repeatMode = 0; // 0=desligado, 1=fila, 2=faixa
     private int currentMusicIndex = -1;
+    private final ArrayList<JSONObject> playbackHistory = new ArrayList<>();
+    private long sleepTimerDeadline = 0L;
+    private long pendingResumePosition = 0L;
+    private boolean resumeAfterPrepare = true;
+    private boolean visualizerPermissionGranted = false;
+    private Visualizer musicVisualizer;
+    private VisualizerBarsView visualizerBarsView;
+    private BroadcastReceiver musicFeatureReceiver;
 
     private boolean panelOpen;
     private volatile boolean downloadRunning;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final ExecutorService mediaImports = Executors.newSingleThreadExecutor();
+    private final Runnable playbackCheckpoint = new Runnable() {
+        @Override public void run() {
+            if (musicPlayer != null) {
+                persistPlaybackSession();
+                handler.postDelayed(this, 5000L);
+            }
+        }
+    };
     private final Runnable pollStatus = new Runnable() {
         @Override public void run() {
             if (!downloadRunning) return;
@@ -143,7 +169,10 @@ public class FloatingOverlayService extends Service {
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         createNotificationChannel();
         loadMusicPlaylist();
+        registerMusicFeatureReceiver();
+        restoreSleepTimer();
         startForeground(NOTIFICATION_ID, buildNotification());
+        handler.postDelayed(this::restorePlaybackSession, 700L);
         showBubble();
     }
 
@@ -157,6 +186,12 @@ public class FloatingOverlayService extends Service {
         if (intent != null && ACTION_ADD_TRACKS.equals(intent.getAction())) {
             ArrayList<String> incoming = intent.getStringArrayListExtra("music_uris");
             if (incoming != null && !incoming.isEmpty()) importMusicFiles(incoming);
+        } else if (intent != null && ACTION_TOGGLE_PLAYBACK.equals(intent.getAction())) {
+            toggleMusicPlayback();
+        } else if (intent != null && ACTION_NEXT_TRACK.equals(intent.getAction())) {
+            playNextMusic();
+        } else if (intent != null && ACTION_PREVIOUS_TRACK.equals(intent.getAction())) {
+            playPreviousMusic();
         }
         return START_STICKY;
     }
@@ -631,6 +666,26 @@ public class FloatingOverlayService extends Service {
             playerModuleScreen.setVisibility(View.VISIBLE);
             return;
         }
+        if ("visualizer".equals(module)) {
+            buildVisualizerModule();
+            playerModuleScreen.setVisibility(View.VISIBLE);
+            return;
+        }
+        if ("history".equals(module)) {
+            buildHistoryModule();
+            playerModuleScreen.setVisibility(View.VISIBLE);
+            return;
+        }
+        if ("timer".equals(module)) {
+            buildSleepTimerModule();
+            playerModuleScreen.setVisibility(View.VISIBLE);
+            return;
+        }
+        if ("settings".equals(module)) {
+            buildPlayerSettingsModule();
+            playerModuleScreen.setVisibility(View.VISIBLE);
+            return;
+        }
         Button back = button("‹  Voltar à central");
         playerModuleScreen.addView(back, new LinearLayout.LayoutParams(-1, dp(42)));
         back.setOnClickListener(v -> showPlayerHome());
@@ -787,6 +842,12 @@ public class FloatingOverlayService extends Service {
             }
             shuffleEnabled = prefs.getBoolean("shuffle", false);
             repeatMode = Math.max(0, Math.min(2, prefs.getInt("repeat_mode", 0)));
+            JSONArray savedHistory = new JSONArray(prefs.getString("history", "[]"));
+            for (int i = 0; i < savedHistory.length(); i++) {
+                JSONObject entry = savedHistory.optJSONObject(i);
+                if (entry != null && entry.optString("uri", "").startsWith("file://")) playbackHistory.add(entry);
+            }
+            while (playbackHistory.size() > 100) playbackHistory.remove(0);
         } catch (Exception ignored) { }
         try {
             JSONArray savedTrash = new JSONArray(prefs.getString("trash", "[]"));
@@ -859,7 +920,8 @@ public class FloatingOverlayService extends Service {
             .putString("favorites", favorites.toString())
             .putString("lyrics", lyrics.toString())
             .putBoolean("shuffle", shuffleEnabled)
-            .putInt("repeat_mode", repeatMode).apply();
+            .putInt("repeat_mode", repeatMode)
+            .putString("history", new JSONArray(playbackHistory).toString()).apply();
     }
 
     private void persistMusicCollections() {
@@ -1375,12 +1437,13 @@ public class FloatingOverlayService extends Service {
         if (index < 0 || index >= musicUris.size()) return;
         new AlertDialog.Builder(this)
             .setTitle(trackTitle(musicUris.get(index)))
-            .setItems(new String[]{"Editar informações", "Adicionar/remover dos favoritos",
-                "Adicionar a uma playlist", "Mover para a lixeira"}, (dialog, choice) -> {
+            .setItems(new String[]{"Editar informações", "Selecionar capa pela galeria",
+                "Adicionar/remover dos favoritos", "Adicionar a uma playlist", "Mover para a lixeira"}, (dialog, choice) -> {
                 String uri = musicUris.get(index);
                 if (choice == 0) showEditMusicMetadata(index);
-                else if (choice == 1) toggleFavorite(uri);
-                else if (choice == 2) showAddTrackToPlaylist(uri);
+                else if (choice == 1) requestMusicCover(uri);
+                else if (choice == 2) toggleFavorite(uri);
+                else if (choice == 3) showAddTrackToPlaylist(uri);
                 else moveTrackToTrash(index);
             }).show();
     }
@@ -1891,6 +1954,8 @@ public class FloatingOverlayService extends Service {
     private void playMusic(int index) {
         if (index < 0 || index >= musicUris.size()) return;
         String selectedUri = musicUris.get(index);
+        pendingResumePosition = 0L;
+        resumeAfterPrepare = true;
         if (playbackQueue.isEmpty()) {
             playbackQueue.addAll(musicUris);
             if (shuffleEnabled) {
@@ -1917,11 +1982,22 @@ public class FloatingOverlayService extends Service {
             musicPlayer.setDataSource(this, Uri.parse(musicUris.get(index)));
             musicPlayer.setOnPreparedListener(mp -> {
                 attachMusicEqualizer(mp.getAudioSessionId());
+                if (pendingResumePosition > 0L) {
+                    try { mp.seekTo((int) Math.min(Integer.MAX_VALUE, pendingResumePosition)); } catch (Exception ignored) { }
+                    pendingResumePosition = 0L;
+                }
                 mp.start();
+                if (!resumeAfterPrepare) mp.pause();
                 currentLyricsUri = musicUris.get(currentMusicIndex);
-                updateMusicControls("Tocando: " + trackTitle(currentLyricsUri));
+                recordTrackHistory(currentLyricsUri);
+                persistPlaybackSession();
+                handler.removeCallbacks(playbackCheckpoint);
+                handler.postDelayed(playbackCheckpoint, 5000L);
+                updateMusicControls(resumeAfterPrepare ? "Tocando: " + trackTitle(currentLyricsUri)
+                    : "Pausado: " + trackTitle(currentLyricsUri));
                 updateForegroundMusicNotification();
-                startLyricsSynchronization();
+                if (resumeAfterPrepare) startLyricsSynchronization();
+                if (visualizerBarsView != null && visualizerPermissionGranted) attachMusicVisualizer();
             });
             musicPlayer.setOnCompletionListener(mp -> {
                 if (repeatMode == 2) playMusic(currentMusicIndex);
@@ -1946,12 +2022,14 @@ public class FloatingOverlayService extends Service {
             try {
                 if (musicPlayer.isPlaying()) {
                     musicPlayer.pause();
+                    stopLyricsSynchronization();
                     updateMusicControls("Pausado: " + musicDisplayName(musicUris.get(currentMusicIndex)));
                 } else {
                     musicPlayer.start();
                     startLyricsSynchronization();
                     updateMusicControls("Tocando: " + musicDisplayName(musicUris.get(currentMusicIndex)));
                 }
+                persistPlaybackSession();
                 updateForegroundMusicNotification();
                 return;
             } catch (Exception ignored) { }
@@ -1995,6 +2073,8 @@ public class FloatingOverlayService extends Service {
 
     private void stopMusicPlayerOnly() {
         stopLyricsSynchronization();
+        handler.removeCallbacks(playbackCheckpoint);
+        releaseMusicVisualizer();
         if (musicEqualizer != null) {
             try { musicEqualizer.setEnabled(false); musicEqualizer.release(); } catch (Exception ignored) { }
             musicEqualizer = null;
@@ -2030,6 +2110,407 @@ public class FloatingOverlayService extends Service {
             ).build());
         manager.notify(NOTIFICATION_ID, notice.build());
     }
+
+
+    private void registerMusicFeatureReceiver() {
+        musicFeatureReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                String mode = intent.getStringExtra(MusicFeaturePermissionActivity.EXTRA_MODE);
+                boolean granted = intent.getBooleanExtra(MusicFeaturePermissionActivity.EXTRA_GRANTED, false);
+                if ("visualizer".equals(mode)) {
+                    visualizerPermissionGranted = granted;
+                    if (playerModuleScreen != null && playerModuleScreen.getVisibility() == View.VISIBLE) {
+                        buildVisualizerModule();
+                    }
+                } else if ("cover".equals(mode) && granted) {
+                    applySelectedMusicCover(
+                        intent.getStringExtra(MusicFeaturePermissionActivity.EXTRA_TRACK_URI),
+                        intent.getStringExtra(MusicFeaturePermissionActivity.EXTRA_SELECTED_URI));
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(MusicFeaturePermissionActivity.ACTION_RESULT);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(musicFeatureReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(musicFeatureReceiver, filter);
+    }
+
+    private void launchMusicFeature(String mode, String trackUri) {
+        Intent intent = new Intent(this, MusicFeaturePermissionActivity.class);
+        intent.putExtra(MusicFeaturePermissionActivity.EXTRA_MODE, mode);
+        intent.putExtra(MusicFeaturePermissionActivity.EXTRA_TRACK_URI, trackUri == null ? "" : trackUri);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try { startActivity(intent); }
+        catch (Exception error) { setMusicStatus("Não foi possível abrir este recurso: " + error.getMessage()); }
+    }
+
+    private void requestMusicCover(String trackUri) {
+        launchMusicFeature("cover", trackUri);
+    }
+
+    private void applySelectedMusicCover(String trackUri, String selectedUri) {
+        if (trackUri == null || selectedUri == null || !musicUris.contains(trackUri)) return;
+        mediaImports.execute(() -> {
+            File target = null;
+            try {
+                File directory = new File(getFilesDir(), "music-library/covers");
+                if (!directory.exists() && !directory.mkdirs()) throw new Exception("Não foi possível criar a pasta de capas.");
+                target = new File(directory, UUID.randomUUID().toString() + ".img");
+                File temporary = new File(directory, target.getName() + ".part");
+                long total = 0L;
+                try (InputStream in = getContentResolver().openInputStream(Uri.parse(selectedUri));
+                     FileOutputStream out = new FileOutputStream(temporary)) {
+                    if (in == null) throw new Exception("Imagem indisponível.");
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = in.read(buffer)) != -1) {
+                        total += count;
+                        if (total > 8L * 1024L * 1024L) throw new Exception("A imagem ultrapassa o limite de 8 MB.");
+                        out.write(buffer, 0, count);
+                    }
+                    out.getFD().sync();
+                }
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(temporary.getAbsolutePath(), bounds);
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0
+                        || bounds.outWidth > 12000 || bounds.outHeight > 12000) {
+                    temporary.delete();
+                    throw new Exception("O arquivo selecionado não é uma imagem válida.");
+                }
+                if (!temporary.renameTo(target)) {
+                    temporary.delete();
+                    throw new Exception("Não foi possível salvar a capa.");
+                }
+                handler.post(() -> {
+                    JSONObject metadata = metadataFor(trackUri);
+                    String oldPath = metadata.optString("coverPath", "");
+                    try {
+                        metadata.put("coverPath", target.getAbsolutePath());
+                        musicMetadata.put(trackUri, metadata);
+                        persistMusicPlaylist();
+                        renderMusicPlaylist();
+                        if (!oldPath.isEmpty() && !oldPath.equals(target.getAbsolutePath())) {
+                            File old = new File(oldPath);
+                            if (old.isFile()) old.delete();
+                        }
+                        setMusicStatus("Capa personalizada salva.");
+                    } catch (Exception error) {
+                        target.delete();
+                        setMusicStatus("Não foi possível aplicar a capa.");
+                    }
+                });
+            } catch (Exception error) {
+                if (target != null && target.exists()) target.delete();
+                handler.post(() -> setMusicStatus("Falha ao importar capa: " + error.getMessage()));
+            }
+        });
+    }
+
+    private void recordTrackHistory(String uri) {
+        if (uri == null || uri.isEmpty()) return;
+        if (!playbackHistory.isEmpty()
+                && uri.equals(playbackHistory.get(playbackHistory.size() - 1).optString("uri", ""))) {
+            JSONObject last = playbackHistory.get(playbackHistory.size() - 1);
+            try { last.put("playedAt", System.currentTimeMillis()); } catch (Exception ignored) { }
+        } else {
+            JSONObject entry = new JSONObject();
+            try {
+                entry.put("uri", uri);
+                entry.put("title", trackTitle(uri));
+                entry.put("playedAt", System.currentTimeMillis());
+                playbackHistory.add(entry);
+            } catch (Exception ignored) { }
+        }
+        while (playbackHistory.size() > 100) playbackHistory.remove(0);
+        persistMusicPlaylist();
+    }
+
+    private void buildHistoryModule() {
+        addModuleBackButton();
+        playerModuleScreen.addView(text("REPRODUÇÕES RECENTES", 15, Color.rgb(103, 232, 249), true),
+            new LinearLayout.LayoutParams(-1, dp(38)));
+        Button clear = button("Limpar histórico");
+        playerModuleScreen.addView(clear, new LinearLayout.LayoutParams(-1, dp(40)));
+        clear.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Limpar histórico?")
+            .setMessage("Esta ação remove somente o histórico, não apaga músicas.")
+            .setNegativeButton("Cancelar", null).setPositiveButton("Limpar", (d, w) -> {
+                playbackHistory.clear();
+                persistMusicPlaylist();
+                buildHistoryModule();
+            }).show());
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        playerModuleScreen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (playbackHistory.isEmpty()) {
+            list.addView(text("As músicas reproduzidas aparecerão aqui.", 12,
+                Color.rgb(190, 205, 225), false));
+            return;
+        }
+        for (int i = playbackHistory.size() - 1; i >= 0; i--) {
+            JSONObject entry = playbackHistory.get(i);
+            String uri = entry.optString("uri", "");
+            Button item = button(entry.optString("title", trackTitle(uri)));
+            item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            list.addView(item, new LinearLayout.LayoutParams(-1, dp(44)));
+            item.setOnClickListener(v -> {
+                int index = musicUris.indexOf(uri);
+                if (index >= 0) {
+                    playbackQueue.clear();
+                    playbackQueue.addAll(musicUris);
+                    playMusic(index);
+                } else setMusicStatus("Esta faixa não está mais na biblioteca.");
+            });
+        }
+    }
+
+    private void addModuleBackButton() {
+        Button back = button("‹  Voltar à central");
+        playerModuleScreen.addView(back, new LinearLayout.LayoutParams(-1, dp(42)));
+        back.setOnClickListener(v -> showPlayerHome());
+    }
+
+    private void buildSleepTimerModule() {
+        addModuleBackButton();
+        playerModuleScreen.addView(text("TEMPORIZADOR DE DESLIGAMENTO", 14,
+            Color.rgb(103, 232, 249), true), new LinearLayout.LayoutParams(-1, dp(42)));
+        TextView status = text("Sem temporizador ativo.", 12, Color.rgb(190, 205, 225), false);
+        playerModuleScreen.addView(status, new LinearLayout.LayoutParams(-1, dp(38)));
+        int[] minutes = new int[]{15, 30, 45, 60, 90};
+        for (int value : minutes) {
+            Button option = button("Parar reprodução em " + value + " minutos");
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(44));
+            p.bottomMargin = dp(5);
+            playerModuleScreen.addView(option, p);
+            option.setOnClickListener(v -> {
+                scheduleSleepTimer(value * 60L * 1000L);
+                status.setText("Temporizador ativo: " + value + " minutos.");
+            });
+        }
+        Button cancel = button("Cancelar temporizador");
+        playerModuleScreen.addView(cancel, new LinearLayout.LayoutParams(-1, dp(44)));
+        cancel.setOnClickListener(v -> {
+            sleepTimerDeadline = 0L;
+            getSharedPreferences("mediabox_music", MODE_PRIVATE).edit().putLong("sleep_timer_deadline", 0L).apply();
+            handler.removeCallbacks(sleepTimerTick);
+            status.setText("Temporizador cancelado.");
+            setMusicStatus("Temporizador cancelado.");
+        });
+        if (sleepTimerDeadline > System.currentTimeMillis()) {
+            long remaining = (sleepTimerDeadline - System.currentTimeMillis()) / 60000L;
+            status.setText("Temporizador ativo: aproximadamente " + remaining + " minuto(s).");
+        }
+    }
+
+    private void scheduleSleepTimer(long durationMillis) {
+        sleepTimerDeadline = System.currentTimeMillis() + durationMillis;
+        getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+            .putLong("sleep_timer_deadline", sleepTimerDeadline).apply();
+        handler.removeCallbacks(sleepTimerTick);
+        handler.post(sleepTimerTick);
+        setMusicStatus("Temporizador programado.");
+    }
+
+    private final Runnable sleepTimerTick = new Runnable() {
+        @Override public void run() {
+            if (sleepTimerDeadline <= 0L) return;
+            long remaining = sleepTimerDeadline - System.currentTimeMillis();
+            if (remaining <= 0L) {
+                sleepTimerDeadline = 0L;
+                getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+                    .putLong("sleep_timer_deadline", 0L).apply();
+                stopMusicPlayerOnly();
+                persistPlaybackSession();
+                updateForegroundMusicNotification();
+                setMusicStatus("Temporizador concluído. Reprodução pausada.");
+                Toast.makeText(FloatingOverlayService.this,
+                    "MEDIABOX: temporizador concluído.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            handler.postDelayed(this, Math.min(1000L, remaining));
+        }
+    };
+
+    private void restoreSleepTimer() {
+        sleepTimerDeadline = getSharedPreferences("mediabox_music", MODE_PRIVATE)
+            .getLong("sleep_timer_deadline", 0L);
+        if (sleepTimerDeadline > System.currentTimeMillis()) handler.post(sleepTimerTick);
+        else if (sleepTimerDeadline != 0L) {
+            sleepTimerDeadline = 0L;
+            getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+                .putLong("sleep_timer_deadline", 0L).apply();
+        }
+    }
+
+    private void buildPlayerSettingsModule() {
+        addModuleBackButton();
+        playerModuleScreen.addView(text("CONFIGURAÇÕES DO REPRODUTOR", 14,
+            Color.rgb(103, 232, 249), true), new LinearLayout.LayoutParams(-1, dp(42)));
+        android.content.SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
+        CheckBox resume = new CheckBox(this);
+        resume.setText("Retomar a última faixa quando o serviço voltar");
+        resume.setTextColor(Color.WHITE);
+        resume.setTextSize(12);
+        resume.setChecked(prefs.getBoolean("resume_last_track", true));
+        playerModuleScreen.addView(resume, new LinearLayout.LayoutParams(-1, dp(52)));
+        resume.setOnCheckedChangeListener((button, checked) ->
+            prefs.edit().putBoolean("resume_last_track", checked).apply());
+        CheckBox keepPosition = new CheckBox(this);
+        keepPosition.setText("Salvar posição da reprodução automaticamente");
+        keepPosition.setTextColor(Color.WHITE);
+        keepPosition.setTextSize(12);
+        keepPosition.setChecked(prefs.getBoolean("save_playback_position", true));
+        playerModuleScreen.addView(keepPosition, new LinearLayout.LayoutParams(-1, dp(52)));
+        keepPosition.setOnCheckedChangeListener((button, checked) ->
+            prefs.edit().putBoolean("save_playback_position", checked).apply());
+        TextView note = text("A música não solicita foco de áudio exclusivo, permitindo a mistura com o áudio de jogos quando o Android e o outro aplicativo permitem.", 11,
+            Color.rgb(170, 190, 215), false);
+        note.setPadding(dp(8), dp(10), dp(8), dp(10));
+        playerModuleScreen.addView(note);
+        Button clear = button("Apagar histórico de reprodução");
+        playerModuleScreen.addView(clear, new LinearLayout.LayoutParams(-1, dp(44)));
+        clear.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Apagar histórico?")
+            .setNegativeButton("Cancelar", null).setPositiveButton("Apagar", (d, w) -> {
+                playbackHistory.clear();
+                persistMusicPlaylist();
+                setMusicStatus("Histórico apagado.");
+            }).show());
+    }
+
+    private void buildVisualizerModule() {
+        playerModuleScreen.removeAllViews();
+        addModuleBackButton();
+        playerModuleScreen.addView(text("VISUALIZADOR DE ÁUDIO", 15,
+            Color.rgb(103, 232, 249), true), new LinearLayout.LayoutParams(-1, dp(42)));
+        if (musicPlayer == null) {
+            playerModuleScreen.addView(text("Inicie uma música para visualizar o sinal de áudio.", 12,
+                Color.rgb(190, 205, 225), false));
+            return;
+        }
+        if (!visualizerPermissionGranted && Build.VERSION.SDK_INT >= 23
+                && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            playerModuleScreen.addView(text("O Android exige a permissão de áudio para capturar a forma de onda da sessão do reprodutor. Ela será solicitada somente quando você abrir este módulo.", 11,
+                Color.rgb(190, 205, 225), false));
+            Button grant = button("Autorizar visualizador");
+            playerModuleScreen.addView(grant, new LinearLayout.LayoutParams(-1, dp(44)));
+            grant.setOnClickListener(v -> launchMusicFeature("visualizer", null));
+            return;
+        }
+        visualizerPermissionGranted = true;
+        visualizerBarsView = new VisualizerBarsView(this);
+        LinearLayout.LayoutParams viewParams = new LinearLayout.LayoutParams(-1, dp(180));
+        viewParams.topMargin = dp(14);
+        playerModuleScreen.addView(visualizerBarsView, viewParams);
+        TextView description = text("Visualização da forma de onda da sessão de áudio atual.", 11,
+            Color.rgb(160, 180, 205), false);
+        playerModuleScreen.addView(description);
+        attachMusicVisualizer();
+    }
+
+    private void attachMusicVisualizer() {
+        releaseMusicVisualizer();
+        if (musicPlayer == null || visualizerBarsView == null || !visualizerPermissionGranted) return;
+        try {
+            musicVisualizer = new Visualizer(musicPlayer.getAudioSessionId());
+            int[] range = Visualizer.getCaptureSizeRange();
+            musicVisualizer.setCaptureSize(range[1]);
+            musicVisualizer.setDataCaptureListener(new Visualizer.OnDataCaptureListener() {
+                @Override public void onWaveFormDataCapture(Visualizer visualizer, byte[] waveform, int samplingRate) {
+                    byte[] copy = waveform.clone();
+                    handler.post(() -> {
+                        if (visualizerBarsView != null) visualizerBarsView.setWaveform(copy);
+                    });
+                }
+                @Override public void onFftDataCapture(Visualizer visualizer, byte[] fft, int samplingRate) { }
+            }, Math.max(Visualizer.getMaxCaptureRate() / 2, 1000), true, false);
+            musicVisualizer.setEnabled(true);
+        } catch (Exception error) {
+            releaseMusicVisualizer();
+            setMusicStatus("Visualizador indisponível neste dispositivo: " + error.getMessage());
+        }
+    }
+
+    private void releaseMusicVisualizer() {
+        if (musicVisualizer != null) {
+            try { musicVisualizer.setEnabled(false); } catch (Exception ignored) { }
+            try { musicVisualizer.release(); } catch (Exception ignored) { }
+            musicVisualizer = null;
+        }
+        visualizerBarsView = null;
+    }
+
+    private final class VisualizerBarsView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private byte[] waveform = new byte[0];
+        VisualizerBarsView(Context context) {
+            super(context);
+            setBackground(background(Color.rgb(7, 15, 29), Color.rgb(37, 83, 119), 14));
+        }
+        void setWaveform(byte[] value) { waveform = value == null ? new byte[0] : value; invalidate(); }
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (waveform.length == 0) return;
+            int bars = Math.min(48, waveform.length / 2);
+            float cell = getWidth() / (float) Math.max(1, bars);
+            paint.setColor(Color.rgb(56, 189, 248));
+            paint.setStrokeWidth(Math.max(dp(2), cell * 0.58f));
+            for (int i = 0; i < bars; i++) {
+                int sample = waveform[i * waveform.length / bars] & 0xff;
+                float amplitude = Math.abs(sample - 128) / 128f;
+                float height = Math.max(dp(3), amplitude * getHeight() * 0.88f);
+                float x = cell * i + cell / 2f;
+                canvas.drawLine(x, (getHeight() - height) / 2f,
+                    x, (getHeight() + height) / 2f, paint);
+            }
+        }
+    }
+
+    private void persistPlaybackSession() {
+        android.content.SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
+        if (currentMusicIndex < 0 || currentMusicIndex >= musicUris.size()) return;
+        String uri = musicUris.get(currentMusicIndex);
+        int position = 0;
+        boolean playing = false;
+        try {
+            if (musicPlayer != null) {
+                position = musicPlayer.getCurrentPosition();
+                playing = musicPlayer.isPlaying();
+            }
+        } catch (Exception ignored) { }
+        JSONArray queue = new JSONArray();
+        for (String item : playbackQueue) queue.put(item);
+        android.content.SharedPreferences.Editor edit = prefs.edit()
+            .putString("session_uri", uri)
+            .putInt("session_position", position)
+            .putBoolean("session_playing", playing)
+            .putString("session_queue", queue.toString());
+        if (prefs.getBoolean("save_playback_position", true)) edit.apply();
+        else edit.putInt("session_position", 0).apply();
+    }
+
+    private void restorePlaybackSession() {
+        android.content.SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
+        if (!prefs.getBoolean("resume_last_track", true)) return;
+        String uri = prefs.getString("session_uri", "");
+        int index = musicUris.indexOf(uri);
+        if (index < 0) return;
+        playbackQueue.clear();
+        try {
+            JSONArray queue = new JSONArray(prefs.getString("session_queue", "[]"));
+            for (int i = 0; i < queue.length(); i++) {
+                String item = queue.optString(i, "");
+                if (musicUris.contains(item) && !playbackQueue.contains(item)) playbackQueue.add(item);
+            }
+        } catch (Exception ignored) { }
+        if (playbackQueue.isEmpty()) playbackQueue.addAll(musicUris);
+        pendingResumePosition = Math.max(0L, prefs.getInt("session_position", 0));
+        resumeAfterPrepare = prefs.getBoolean("session_playing", false);
+        playMusic(index);
+        setMusicStatus(resumeAfterPrepare ? "Restaurando última reprodução..." : "Última faixa recuperada.");
+    }
+
 
     private void carregarPrevia() {
         String link = linkInput == null ? "" : linkInput.getText().toString().trim();
@@ -2215,6 +2696,7 @@ public class FloatingOverlayService extends Service {
     }
 
     private void closePanel() {
+        releaseMusicVisualizer();
         if (videoPreview != null) {
             videoPreview.stopPlayback();
             videoPreview = null;
@@ -2235,6 +2717,13 @@ public class FloatingOverlayService extends Service {
         if (bubble != null) {
             try { windowManager.removeView(bubble); } catch (Exception ignored) { }
             bubble = null;
+        }
+        persistPlaybackSession();
+        handler.removeCallbacks(playbackCheckpoint);
+        handler.removeCallbacks(sleepTimerTick);
+        if (musicFeatureReceiver != null) {
+            try { unregisterReceiver(musicFeatureReceiver); } catch (Exception ignored) { }
+            musicFeatureReceiver = null;
         }
         network.shutdownNow();
         mediaImports.shutdown();
