@@ -20,6 +20,7 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.BitmapFactory;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -38,6 +39,7 @@ import android.content.ContentValues;
 import android.webkit.CookieManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -715,6 +717,20 @@ public class FloatingOverlayService extends Service {
             result.put("artist", valueOrEmpty(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)));
             result.put("album", valueOrEmpty(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)));
             result.put("duration", valueOrEmpty(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)));
+            byte[] embeddedCover = retriever.getEmbeddedPicture();
+            if (embeddedCover != null && embeddedCover.length > 0 && embeddedCover.length <= 4 * 1024 * 1024) {
+                File coverDirectory = new File(getFilesDir(), "music-library/covers");
+                if (coverDirectory.exists() || coverDirectory.mkdirs()) {
+                    File coverFile = new File(coverDirectory, UUID.randomUUID().toString() + ".img");
+                    try (FileOutputStream coverOutput = new FileOutputStream(coverFile)) {
+                        coverOutput.write(embeddedCover);
+                        coverOutput.getFD().sync();
+                        result.put("coverPath", coverFile.getAbsolutePath());
+                    } catch (Exception coverError) {
+                        coverFile.delete();
+                    }
+                }
+            }
         } catch (Exception ignored) {
             try { result.put("hasAudio", "unknown"); } catch (Exception ignoredJson) { }
         } finally {
@@ -825,12 +841,32 @@ public class FloatingOverlayService extends Service {
             String subtitle = artist.isEmpty() ? duration : artist + (duration.isEmpty() ? "" : "  •  " + duration);
             String label = (i == currentMusicIndex ? "♫  " : "♪  ") + trackTitle(uri);
             if (!subtitle.isEmpty()) label += "\n" + subtitle;
-            TextView item = text(label, 12, i == currentMusicIndex ? Color.rgb(103, 232, 249) : Color.WHITE, i == currentMusicIndex);
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.HORIZONTAL);
             item.setGravity(Gravity.CENTER_VERTICAL);
-            item.setMaxLines(2);
-            item.setPadding(dp(10), dp(4), dp(8), dp(4));
+            item.setPadding(dp(7), dp(4), dp(8), dp(4));
             item.setBackground(background(Color.rgb(14, 27, 45), Color.rgb(37, 57, 82), 10));
-            LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(-1, dp(54));
+            ImageView cover = new ImageView(this);
+            cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            LinearLayout.LayoutParams coverParams = new LinearLayout.LayoutParams(dp(44), dp(44));
+            coverParams.rightMargin = dp(9);
+            String coverPath = metadata.optString("coverPath", "");
+            if (!coverPath.isEmpty()) {
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inSampleSize = 4;
+                android.graphics.Bitmap bitmap = BitmapFactory.decodeFile(coverPath, options);
+                if (bitmap != null) cover.setImageBitmap(bitmap);
+            }
+            if (cover.getDrawable() == null) {
+                cover.setImageResource(android.R.drawable.ic_media_play);
+                cover.setBackgroundColor(Color.rgb(24, 43, 66));
+            }
+            item.addView(cover, coverParams);
+            TextView itemText = text(label, 12, i == currentMusicIndex ? Color.rgb(103, 232, 249) : Color.WHITE, i == currentMusicIndex);
+            itemText.setGravity(Gravity.CENTER_VERTICAL);
+            itemText.setMaxLines(2);
+            item.addView(itemText, new LinearLayout.LayoutParams(0, -1, 1));
+            LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(-1, dp(58));
             itemParams.bottomMargin = dp(6);
             playlistContainer.addView(item, itemParams);
             item.setOnClickListener(v -> playMusic(index));
