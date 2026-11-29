@@ -810,6 +810,9 @@ public class FloatingOverlayService extends Service {
             if (playerModuleScreen != null) playerModuleScreen.setVisibility(View.GONE);
             if (playerLibraryScreen != null) playerLibraryScreen.setVisibility(View.VISIBLE);
             renderMusicPlaylist();
+            updateMusicControls(null);
+            updatePlaybackProgressNow();
+            startPlaybackProgressUpdates();
             return;
         }
         if (playerHome != null) playerHome.setVisibility(View.GONE);
@@ -1690,7 +1693,13 @@ public class FloatingOverlayService extends Service {
             setMusicStatus("Não foi possível mover a música para a lixeira.");
             return;
         }
-        if (currentMusicIndex == index) stopMusicPlayerOnly();
+        boolean removedCurrentTrack = currentMusicIndex == index;
+        if (removedCurrentTrack) {
+            stopMusicPlayerOnly();
+            getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+                .remove("session_uri").remove("session_position").remove("session_playing")
+                .remove("session_queue").apply();
+        }
         String newUri = Uri.fromFile(destination).toString();
         musicUris.remove(index);
         musicTrashUris.add(newUri);
@@ -1706,6 +1715,7 @@ public class FloatingOverlayService extends Service {
         persistMusicPlaylist();
         renderMusicPlaylist();
         updateMusicControls("Música movida para a lixeira. Você pode restaurá-la depois.");
+        updateForegroundMusicNotification();
     }
 
     private void showMusicTrash() {
@@ -2280,8 +2290,7 @@ public class FloatingOverlayService extends Service {
                     try { mp.seekTo((int) Math.min(Integer.MAX_VALUE, pendingResumePosition)); } catch (Exception ignored) { }
                     pendingResumePosition = 0L;
                 }
-                mp.start();
-                if (!resumeAfterPrepare) mp.pause();
+                if (resumeAfterPrepare) mp.start();
                 currentLyricsUri = musicUris.get(currentMusicIndex);
                 recordTrackHistory(currentLyricsUri);
                 persistPlaybackSession();
@@ -2301,6 +2310,7 @@ public class FloatingOverlayService extends Service {
             musicPlayer.setOnErrorListener((mp, what, extra) -> {
                 setMusicStatus("Não foi possível reproduzir este arquivo de áudio.");
                 stopMusicPlayerOnly();
+                updateForegroundMusicNotification();
                 return true;
             });
             setMusicStatus("Carregando: " + musicDisplayName(musicUris.get(index)));
@@ -2390,6 +2400,10 @@ public class FloatingOverlayService extends Service {
 
     private void stopMusicPlayback() {
         persistPlaybackSession();
+        if (currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()) {
+            getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+                .putBoolean("session_playing", false).apply();
+        }
         stopMusicPlayerOnly();
     }
 
@@ -2839,6 +2853,8 @@ public class FloatingOverlayService extends Service {
                 getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
                     .putLong("sleep_timer_deadline", 0L).apply();
                 persistPlaybackSession();
+                getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+                    .putBoolean("session_playing", false).apply();
                 stopMusicPlayerOnly();
                 updateForegroundMusicNotification();
                 setMusicStatus("Temporizador concluído. Reprodução pausada.");
@@ -2925,6 +2941,9 @@ public class FloatingOverlayService extends Service {
         currentMusicIndex = currentUri == null ? -1 : musicUris.indexOf(currentUri);
         if (currentUri != null && currentMusicIndex < 0) {
             stopMusicPlayerOnly();
+            getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+                .remove("session_uri").remove("session_position").remove("session_playing")
+                .remove("session_queue").apply();
             setMusicStatus("A faixa atual não está mais disponível na biblioteca.");
         }
         persistMusicPlaylist();
