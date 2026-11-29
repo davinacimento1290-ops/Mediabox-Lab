@@ -911,6 +911,14 @@ public class FloatingOverlayService extends Service {
                 String id3 = extractId3Lyrics(file);
                 if (!id3.isEmpty()) return id3;
             }
+            if (name.endsWith(".flac")) {
+                String flac = extractFlacLyrics(file);
+                if (!flac.isEmpty()) return flac;
+            }
+            if (name.endsWith(".ogg") || name.endsWith(".oga") || name.endsWith(".opus")) {
+                String ogg = extractOggLyrics(file);
+                if (!ogg.isEmpty()) return ogg;
+            }
             if (name.endsWith(".m4a") || name.endsWith(".mp4") || name.endsWith(".m4b")
                     || name.endsWith(".m4p")) {
                 String mp4 = extractMp4Lyrics(file);
@@ -918,6 +926,120 @@ public class FloatingOverlayService extends Service {
             }
         } catch (Exception ignored) { }
         return "";
+    }
+
+
+    private String extractFlacLyrics(File file) {
+        try (java.io.RandomAccessFile input = new java.io.RandomAccessFile(file, "r")) {
+            if (input.length() < 8) return "";
+            byte[] signature = new byte[4];
+            input.readFully(signature);
+            if (signature[0] != 'f' || signature[1] != 'L'
+                    || signature[2] != 'a' || signature[3] != 'C') return "";
+            boolean last = false;
+            while (!last && input.getFilePointer() + 4 <= input.length()) {
+                int blockHeader = input.readUnsignedByte();
+                last = (blockHeader & 0x80) != 0;
+                int blockType = blockHeader & 0x7f;
+                int blockLength = (input.readUnsignedByte() << 16)
+                    | (input.readUnsignedByte() << 8) | input.readUnsignedByte();
+                if (blockLength < 0 || blockLength > 16 * 1024 * 1024
+                        || input.getFilePointer() + blockLength > input.length()) return "";
+                if (blockType == 4) {
+                    byte[] comments = new byte[blockLength];
+                    input.readFully(comments);
+                    return parseVorbisComments(comments, 0, comments.length);
+                }
+                input.seek(input.getFilePointer() + blockLength);
+            }
+        } catch (Exception ignored) { }
+        return "";
+    }
+
+    private String extractOggLyrics(File file) {
+        byte[] vorbis = new byte[]{3, 'v', 'o', 'r', 'b', 'i', 's'};
+        byte[] opus = "OpusTags".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        try (java.io.RandomAccessFile input = new java.io.RandomAccessFile(file, "r")) {
+            byte[] buffer = new byte[64 * 1024];
+            long position = 0;
+            int carry = 0;
+            while (position < input.length()) {
+                int read = (int) Math.min(buffer.length - carry, input.length() - position);
+                input.seek(position);
+                input.readFully(buffer, carry, read);
+                int available = carry + read;
+                for (int i = 0; i < available - 8; i++) {
+                    int signatureLength = 0;
+                    if (matchesBytes(buffer, i, available, vorbis)) signatureLength = vorbis.length;
+                    else if (matchesBytes(buffer, i, available, opus)) signatureLength = opus.length;
+                    if (signatureLength == 0) continue;
+                    long absolute = position - carry + i;
+                    long packetStart = absolute + signatureLength;
+                    long remaining = Math.min(16L * 1024L * 1024L,
+                        input.length() - packetStart);
+                    if (remaining < 8) continue;
+                    byte[] packet = new byte[(int) remaining];
+                    input.seek(packetStart);
+                    input.readFully(packet);
+                    String lyrics = parseVorbisComments(packet, 0, packet.length);
+                    if (!lyrics.isEmpty()) return lyrics;
+                }
+                position += read;
+                carry = Math.min(16, available);
+                System.arraycopy(buffer, available - carry, buffer, 0, carry);
+            }
+        } catch (Exception ignored) { }
+        return "";
+    }
+
+    private boolean matchesBytes(byte[] source, int offset, int available, byte[] expected) {
+        if (offset < 0 || offset + expected.length > available) return false;
+        for (int i = 0; i < expected.length; i++) {
+            if (source[offset + i] != expected[i]) return false;
+        }
+        return true;
+    }
+
+    private String parseVorbisComments(byte[] data, int offset, int length) {
+        try {
+            int end = offset + length;
+            int cursor = offset;
+            if (cursor + 4 > end) return "";
+            long vendorLength = readLittleEndianInt(data, cursor);
+            cursor += 4;
+            if (vendorLength > end - cursor) return "";
+            cursor += (int) vendorLength;
+            if (cursor + 4 > end) return "";
+            long commentCount = readLittleEndianInt(data, cursor);
+            cursor += 4;
+            if (commentCount > 10000) return "";
+            String synced = "";
+            for (int i = 0; i < commentCount; i++) {
+                if (cursor + 4 > end) break;
+                long commentLength = readLittleEndianInt(data, cursor);
+                cursor += 4;
+                if (commentLength <= 0 || commentLength > end - cursor) break;
+                String comment = new String(data, cursor, (int) commentLength,
+                    java.nio.charset.StandardCharsets.UTF_8);
+                cursor += (int) commentLength;
+                int separator = comment.indexOf('=');
+                if (separator <= 0) continue;
+                String key = comment.substring(0, separator).trim().toUpperCase(java.util.Locale.ROOT);
+                if ("LYRICS".equals(key) || "UNSYNCEDLYRICS".equals(key)
+                        || "UNSYNCED_LYRICS".equals(key)) return comment.substring(separator + 1).trim();
+                if ("SYNCEDLYRICS".equals(key) || "SYNCED_LYRICS".equals(key)) {
+                    synced = comment.substring(separator + 1).trim();
+                }
+            }
+            return synced;
+        } catch (Exception ignored) { return ""; }
+    }
+
+    private long readLittleEndianInt(byte[] data, int offset) {
+        return ((long) data[offset] & 0xff)
+            | (((long) data[offset + 1] & 0xff) << 8)
+            | (((long) data[offset + 2] & 0xff) << 16)
+            | (((long) data[offset + 3] & 0xff) << 24);
     }
 
     private String extractId3Lyrics(File file) {
