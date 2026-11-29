@@ -114,6 +114,7 @@ public class FloatingOverlayService extends Service {
     private boolean userSeeking = false;
     private EditText musicSearchInput;
     private String musicSearchQuery = "";
+    private String musicSortMode = "added";
     private Button musicPlayButton;
     private MediaPlayer musicPlayer;
     private Equalizer musicEqualizer;
@@ -491,13 +492,16 @@ public class FloatingOverlayService extends Service {
         collectionActions.setOrientation(LinearLayout.HORIZONTAL);
         Button playlistsButton = button("♫  PLAYLISTS");
         Button favoritesButton = button("★  FAVORITOS");
+        Button queueButton = button("☷  FILA");
         LinearLayout.LayoutParams collectionButtonParams = new LinearLayout.LayoutParams(0, dp(42), 1);
         collectionButtonParams.setMargins(dp(2), dp(3), dp(2), dp(3));
         collectionActions.addView(playlistsButton, collectionButtonParams);
         collectionActions.addView(favoritesButton, new LinearLayout.LayoutParams(0, dp(42), 1));
+        collectionActions.addView(queueButton, new LinearLayout.LayoutParams(0, dp(42), 1));
         playerLibraryScreen.addView(collectionActions);
         playlistsButton.setOnClickListener(v -> showPlaylistsDialog());
         favoritesButton.setOnClickListener(v -> playFavorites());
+        queueButton.setOnClickListener(v -> showPlaybackQueueDialog());
 
         LinearLayout musicControls = new LinearLayout(this);
         musicControls.setGravity(Gravity.CENTER);
@@ -582,6 +586,17 @@ public class FloatingOverlayService extends Service {
             persistMusicCollections();
         });
 
+        Button sortButton = button(musicSortLabel());
+        playerLibraryScreen.addView(sortButton, new LinearLayout.LayoutParams(-1, dp(38)));
+        sortButton.setOnClickListener(v -> new AlertDialog.Builder(this)
+            .setTitle("Ordenar biblioteca")
+            .setItems(new String[]{"Adição recente", "Título", "Artista", "Álbum"}, (dialog, which) -> {
+                musicSortMode = new String[]{"added", "title", "artist", "album"}[which];
+                getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+                    .putString("music_sort_mode", musicSortMode).apply();
+                sortButton.setText(musicSortLabel());
+                renderMusicPlaylist();
+            }).show());
         musicSearchInput = new EditText(this);
         musicSearchInput.setSingleLine(true);
         musicSearchInput.setTextSize(12);
@@ -914,6 +929,9 @@ public class FloatingOverlayService extends Service {
             }
             shuffleEnabled = prefs.getBoolean("shuffle", false);
             repeatMode = Math.max(0, Math.min(2, prefs.getInt("repeat_mode", 0)));
+            musicSortMode = prefs.getString("music_sort_mode", "added");
+            if (!"title".equals(musicSortMode) && !"artist".equals(musicSortMode)
+                    && !"album".equals(musicSortMode) && !"added".equals(musicSortMode)) musicSortMode = "added";
             JSONArray savedHistory = new JSONArray(prefs.getString("history", "[]"));
             for (int i = 0; i < savedHistory.length(); i++) {
                 JSONObject entry = savedHistory.optJSONObject(i);
@@ -993,6 +1011,7 @@ public class FloatingOverlayService extends Service {
             .putString("lyrics", lyrics.toString())
             .putBoolean("shuffle", shuffleEnabled)
             .putInt("repeat_mode", repeatMode)
+            .putString("music_sort_mode", musicSortMode)
             .putString("history", new JSONArray(playbackHistory).toString()).apply();
     }
 
@@ -1435,6 +1454,13 @@ public class FloatingOverlayService extends Service {
         return last.matches("^[0-9a-fA-F]{8}_.*") ? last.substring(9) : last;
     }
 
+    private String musicSortLabel() {
+        if ("title".equals(musicSortMode)) return "Ordenar: título A–Z";
+        if ("artist".equals(musicSortMode)) return "Ordenar: artista A–Z";
+        if ("album".equals(musicSortMode)) return "Ordenar: álbum A–Z";
+        return "Ordenar: adição recente";
+    }
+
     private void renderMusicPlaylist() {
         if (playlistContainer == null) return;
         playlistContainer.removeAllViews();
@@ -1445,9 +1471,31 @@ public class FloatingOverlayService extends Service {
             return;
         }
         int visibleTracks = 0;
-        for (int i = 0; i < musicUris.size(); i++) {
-            final int index = i;
-            String uri = musicUris.get(i);
+        ArrayList<Integer> orderedIndices = new ArrayList<>();
+        for (int i = 0; i < musicUris.size(); i++) orderedIndices.add(i);
+        Collections.sort(orderedIndices, (left, right) -> {
+            String leftUri = musicUris.get(left);
+            String rightUri = musicUris.get(right);
+            JSONObject leftMeta = metadataFor(leftUri);
+            JSONObject rightMeta = metadataFor(rightUri);
+            if ("title".equals(musicSortMode)) {
+                return trackTitle(leftUri).compareToIgnoreCase(trackTitle(rightUri));
+            }
+            if ("artist".equals(musicSortMode)) {
+                return leftMeta.optString("artist", "").compareToIgnoreCase(rightMeta.optString("artist", ""));
+            }
+            if ("album".equals(musicSortMode)) {
+                return leftMeta.optString("album", "").compareToIgnoreCase(rightMeta.optString("album", ""));
+            }
+            File leftFile = fileFromMusicUri(leftUri);
+            File rightFile = fileFromMusicUri(rightUri);
+            long leftTime = leftFile == null ? 0L : leftFile.lastModified();
+            long rightTime = rightFile == null ? 0L : rightFile.lastModified();
+            return Long.compare(rightTime, leftTime);
+        });
+        for (int position = 0; position < orderedIndices.size(); position++) {
+            final int index = orderedIndices.get(position);
+            String uri = musicUris.get(index);
             JSONObject metadata = metadataFor(uri);
             String searchable = (trackTitle(uri) + " " + metadata.optString("artist", "") + " "
                 + metadata.optString("album", "") + " " + musicDisplayName(uri)).toLowerCase(java.util.Locale.ROOT);
@@ -2451,6 +2499,7 @@ public class FloatingOverlayService extends Service {
 
 
     private void buildPlaylistsModule() {
+        playerModuleScreen.removeAllViews();
         addModuleBackButton();
         playerModuleScreen.addView(text("MINHAS PLAYLISTS", 15,
             Color.rgb(103, 232, 249), true), new LinearLayout.LayoutParams(-1, dp(38)));
@@ -2480,6 +2529,7 @@ public class FloatingOverlayService extends Service {
     }
 
     private void buildFavoritesModule() {
+        playerModuleScreen.removeAllViews();
         addModuleBackButton();
         playerModuleScreen.addView(text("MÚSICAS FAVORITAS", 15,
             Color.rgb(103, 232, 249), true), new LinearLayout.LayoutParams(-1, dp(38)));
@@ -2531,6 +2581,7 @@ public class FloatingOverlayService extends Service {
     }
 
     private void buildHistoryModule() {
+        playerModuleScreen.removeAllViews();
         addModuleBackButton();
         playerModuleScreen.addView(text("REPRODUÇÕES RECENTES", 15, Color.rgb(103, 232, 249), true),
             new LinearLayout.LayoutParams(-1, dp(38)));
@@ -2570,6 +2621,44 @@ public class FloatingOverlayService extends Service {
         }
     }
 
+    private void showPlaybackQueueDialog() {
+        if (playbackQueue.isEmpty()) playbackQueue.addAll(musicUris);
+        ArrayList<String> queue = new ArrayList<>();
+        for (String uri : playbackQueue) if (musicUris.contains(uri) && !queue.contains(uri)) queue.add(uri);
+        if (queue.isEmpty()) {
+            setMusicStatus("Adicione músicas à biblioteca para montar a fila.");
+            return;
+        }
+        String[] labels = new String[queue.size()];
+        for (int i = 0; i < queue.size(); i++) {
+            String uri = queue.get(i);
+            labels[i] = (i + 1) + ". " + (uri.equals(currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
+                ? musicUris.get(currentMusicIndex) : "") ? "▶  " : "") + trackTitle(uri);
+        }
+        new AlertDialog.Builder(this).setTitle("Fila de reprodução • " + queue.size() + " faixa(s)")
+            .setItems(labels, (dialog, which) -> {
+                String selected = queue.get(which);
+                String[] actions = new String[]{"Reproduzir agora", "Mover para o início da fila", "Remover da fila"};
+                new AlertDialog.Builder(this).setTitle(trackTitle(selected)).setItems(actions, (d, action) -> {
+                    if (action == 0) {
+                        int index = musicUris.indexOf(selected);
+                        if (index >= 0) playMusic(index);
+                    } else if (action == 1) {
+                        playbackQueue.remove(selected);
+                        String current = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
+                            ? musicUris.get(currentMusicIndex) : null;
+                        playbackQueue.add(current != null && !current.equals(selected) ? 1 : 0, selected);
+                        persistPlaybackSession();
+                        setMusicStatus("Faixa movida para o início da fila.");
+                    } else {
+                        playbackQueue.remove(selected);
+                        persistPlaybackSession();
+                        setMusicStatus("Faixa removida da fila.");
+                    }
+                }).show();
+            }).setNegativeButton("Fechar", null).show();
+    }
+
     private void addModuleBackButton() {
         Button back = button("‹  Voltar à central");
         playerModuleScreen.addView(back, new LinearLayout.LayoutParams(-1, dp(42)));
@@ -2577,6 +2666,7 @@ public class FloatingOverlayService extends Service {
     }
 
     private void buildSleepTimerModule() {
+        playerModuleScreen.removeAllViews();
         addModuleBackButton();
         playerModuleScreen.addView(text("TEMPORIZADOR DE DESLIGAMENTO", 14,
             Color.rgb(103, 232, 249), true), new LinearLayout.LayoutParams(-1, dp(42)));
@@ -2593,6 +2683,28 @@ public class FloatingOverlayService extends Service {
                 status.setText("Temporizador ativo: " + value + " minutos.");
             });
         }
+        Button custom = button("Definir tempo personalizado");
+        LinearLayout.LayoutParams customParams = new LinearLayout.LayoutParams(-1, dp(44));
+        customParams.bottomMargin = dp(5);
+        playerModuleScreen.addView(custom, customParams);
+        custom.setOnClickListener(v -> {
+            EditText minutesInput = new EditText(this);
+            minutesInput.setSingleLine(true);
+            minutesInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+            minutesInput.setHint("Minutos (1 a 720)");
+            new AlertDialog.Builder(this).setTitle("Temporizador personalizado")
+                .setView(minutesInput).setNegativeButton("Cancelar", null)
+                .setPositiveButton("Iniciar", (dialog, which) -> {
+                    try {
+                        int value = Integer.parseInt(minutesInput.getText().toString().trim());
+                        if (value < 1 || value > 720) throw new NumberFormatException();
+                        scheduleSleepTimer(value * 60L * 1000L);
+                        status.setText("Temporizador ativo: " + value + " minutos.");
+                    } catch (Exception error) {
+                        setMusicStatus("Informe um tempo entre 1 e 720 minutos.");
+                    }
+                }).show();
+        });
         Button cancel = button("Cancelar temporizador");
         playerModuleScreen.addView(cancel, new LinearLayout.LayoutParams(-1, dp(44)));
         cancel.setOnClickListener(v -> {
