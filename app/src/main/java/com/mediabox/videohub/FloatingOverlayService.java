@@ -553,6 +553,8 @@ public class FloatingOverlayService extends Service {
         mediaImports.execute(() -> {
             int imported = 0;
             String failure = null;
+            ArrayList<String> importedUris = new ArrayList<>();
+            HashMap<String, JSONObject> importedMetadata = new HashMap<>();
             for (String raw : incoming) {
                 if (raw == null || !raw.startsWith("content://")) continue;
                 Uri source = Uri.parse(raw);
@@ -605,21 +607,25 @@ public class FloatingOverlayService extends Service {
                         destination.delete();
                         throw new java.io.IOException("O MP4 selecionado não contém faixa de áudio.");
                     }
-                    if (!musicUris.contains(storedUri)) {
-                        musicUris.add(storedUri);
-                        musicMetadata.put(storedUri, metadata);
-                        imported++;
-                    }
+                    importedUris.add(storedUri);
+                    importedMetadata.put(storedUri, metadata);
+                    imported++;
                 } catch (Exception e) {
                     failure = e.getMessage() == null ? "Falha ao importar um arquivo." : e.getMessage();
                 } finally {
                     if (temporary != null && temporary.exists()) temporary.delete();
                 }
             }
-            persistMusicPlaylist();
             final int count = imported;
             final String error = failure;
             handler.post(() -> {
+                for (String importedUri : importedUris) {
+                    if (!musicUris.contains(importedUri)) {
+                        musicUris.add(importedUri);
+                        musicMetadata.put(importedUri, importedMetadata.get(importedUri));
+                    }
+                }
+                persistMusicPlaylist();
                 if (panelOpen) renderMusicPlaylist();
                 String message = count > 0
                     ? count + " música(s) copiadas para a biblioteca privada do MEDIABOX."
@@ -676,7 +682,7 @@ public class FloatingOverlayService extends Service {
             .putString("metadata", metadata.toString()).apply();
     }
 
-    private JSONObject readTrackMetadata(File file) throws Exception {
+    private JSONObject readTrackMetadata(File file) {
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();
         JSONObject result = new JSONObject();
         try {
@@ -687,6 +693,8 @@ public class FloatingOverlayService extends Service {
             result.put("artist", valueOrEmpty(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)));
             result.put("album", valueOrEmpty(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)));
             result.put("duration", valueOrEmpty(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)));
+        } catch (Exception ignored) {
+            try { result.put("hasAudio", "unknown"); } catch (Exception ignoredJson) { }
         } finally {
             try { retriever.release(); } catch (Exception ignored) { }
         }
