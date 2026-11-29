@@ -2099,6 +2099,7 @@ public class FloatingOverlayService extends Service {
     }
 
     private void stopMusicPlayback() {
+        persistPlaybackSession();
         stopMusicPlayerOnly();
     }
 
@@ -2496,7 +2497,7 @@ public class FloatingOverlayService extends Service {
 
     private void persistPlaybackSession() {
         android.content.SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
-        if (currentMusicIndex < 0 || currentMusicIndex >= musicUris.size()) return;
+        if (musicPlayer == null || currentMusicIndex < 0 || currentMusicIndex >= musicUris.size()) return;
         String uri = musicUris.get(currentMusicIndex);
         int position = 0;
         boolean playing = false;
