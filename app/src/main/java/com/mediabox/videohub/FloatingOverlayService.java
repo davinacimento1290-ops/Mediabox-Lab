@@ -15,9 +15,13 @@ import android.database.Cursor;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.media.MediaMetadataRetriever;
+import android.media.audiofx.Equalizer;
 import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.text.SpannableStringBuilder;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.BitmapFactory;
@@ -43,6 +47,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.VideoView;
 import android.widget.MediaController;
@@ -64,6 +69,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -95,6 +102,11 @@ public class FloatingOverlayService extends Service {
     private String musicSearchQuery = "";
     private Button musicPlayButton;
     private MediaPlayer musicPlayer;
+    private Equalizer musicEqualizer;
+    private TextView lyricsDisplay;
+    private ScrollView lyricsScroll;
+    private final HashMap<String, String> trackLyrics = new HashMap<>();
+    private String currentLyricsUri = null;
     private final ArrayList<String> musicUris = new ArrayList<>();
     private final ArrayList<String> musicTrashUris = new ArrayList<>();
     private final HashMap<String, JSONObject> musicMetadata = new HashMap<>();
@@ -608,6 +620,16 @@ public class FloatingOverlayService extends Service {
         if (playerLibraryScreen != null) playerLibraryScreen.setVisibility(View.GONE);
         if (playerModuleScreen == null) return;
         playerModuleScreen.removeAllViews();
+        if ("equalizer".equals(module)) {
+            buildEqualizerModule();
+            playerModuleScreen.setVisibility(View.VISIBLE);
+            return;
+        }
+        if ("lyrics".equals(module)) {
+            buildLyricsModule();
+            playerModuleScreen.setVisibility(View.VISIBLE);
+            return;
+        }
         Button back = button("‹  Voltar à central");
         playerModuleScreen.addView(back, new LinearLayout.LayoutParams(-1, dp(42)));
         back.setOnClickListener(v -> showPlayerHome());
@@ -727,6 +749,14 @@ public class FloatingOverlayService extends Service {
         musicMetadata.clear();
         SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
         try {
+            JSONObject savedLyrics = new JSONObject(prefs.getString("lyrics", "{}"));
+            java.util.Iterator<String> lyricKeys = savedLyrics.keys();
+            while (lyricKeys.hasNext()) {
+                String uri = lyricKeys.next();
+                trackLyrics.put(uri, savedLyrics.optString(uri, ""));
+            }
+        } catch (Exception ignored) { }
+        try {
             JSONObject savedPlaylists = new JSONObject(prefs.getString("playlists", "{}"));
             java.util.Iterator<String> playlistNames = savedPlaylists.keys();
             while (playlistNames.hasNext()) {
@@ -807,12 +837,17 @@ public class FloatingOverlayService extends Service {
         }
         JSONArray favorites = new JSONArray();
         for (String uri : favoriteMusicUris) favorites.put(uri);
+        JSONObject lyrics = new JSONObject();
+        for (String uri : trackLyrics.keySet()) {
+            try { lyrics.put(uri, trackLyrics.get(uri)); } catch (Exception ignored) { }
+        }
         getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
             .putString("playlist", saved.toString())
             .putString("trash", trash.toString())
             .putString("metadata", metadata.toString())
             .putString("playlists", playlists.toString())
             .putString("favorites", favorites.toString())
+            .putString("lyrics", lyrics.toString())
             .putBoolean("shuffle", shuffleEnabled)
             .putInt("repeat_mode", repeatMode).apply();
     }
@@ -1307,6 +1342,200 @@ public class FloatingOverlayService extends Service {
         playMusic(musicUris.indexOf(playbackQueue.get(0)));
     }
 
+    private void attachMusicEqualizer(int audioSessionId) {
+        if (musicEqualizer != null) {
+            try { musicEqualizer.release(); } catch (Exception ignored) { }
+            musicEqualizer = null;
+        }
+        try {
+            musicEqualizer = new Equalizer(0, audioSessionId);
+            musicEqualizer.setEnabled(true);
+            SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
+            String saved = prefs.getString("equalizer_levels", "{}");
+            JSONObject levels = new JSONObject(saved);
+            for (short band = 0; band < musicEqualizer.getNumberOfBands(); band++) {
+                String key = String.valueOf(band);
+                if (levels.has(key)) musicEqualizer.setBandLevel(band, (short) levels.optInt(key));
+            }
+        } catch (Exception e) {
+            if (musicEqualizer != null) {
+                try { musicEqualizer.release(); } catch (Exception ignored) { }
+                musicEqualizer = null;
+            }
+        }
+    }
+
+    private void saveEqualizerBand(short band, short level) {
+        if (musicEqualizer == null) return;
+        try {
+            musicEqualizer.setBandLevel(band, level);
+            SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
+            JSONObject levels = new JSONObject(prefs.getString("equalizer_levels", "{}"));
+            levels.put(String.valueOf(band), level);
+            prefs.edit().putString("equalizer_levels", levels.toString()).apply();
+        } catch (Exception ignored) { }
+    }
+
+    private void buildEqualizerModule() {
+        Button back = button("‹  Voltar à central");
+        playerModuleScreen.addView(back, new LinearLayout.LayoutParams(-1, dp(42)));
+        back.setOnClickListener(v -> showPlayerHome());
+        TextView heading = text("EQUALIZADOR DE ÁUDIO", 15, Color.rgb(103, 232, 249), true);
+        playerModuleScreen.addView(heading, new LinearLayout.LayoutParams(-1, dp(42)));
+        if (musicEqualizer == null) {
+            TextView unavailable = text("Inicie uma música para ativar o equalizador real do Android. A quantidade de bandas depende do aparelho.", 12,
+                Color.rgb(190, 205, 225), false);
+            unavailable.setPadding(dp(8), dp(10), dp(8), dp(10));
+            playerModuleScreen.addView(unavailable);
+            return;
+        }
+        short[] range = musicEqualizer.getBandLevelRange();
+        short bandCount = musicEqualizer.getNumberOfBands();
+        TextView info = text("Processamento aplicado à sessão de áudio atual • " + bandCount + " bandas disponíveis no dispositivo",
+            10, Color.rgb(160, 180, 205), false);
+        playerModuleScreen.addView(info);
+        for (short band = 0; band < bandCount; band++) {
+            final short bandIndex = band;
+            int frequencyHz = musicEqualizer.getCenterFreq(band) / 1000;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView frequency = text(frequencyHz >= 1000 ? (frequencyHz / 1000) + " kHz" : frequencyHz + " Hz",
+                11, Color.WHITE, true);
+            row.addView(frequency, new LinearLayout.LayoutParams(dp(58), dp(42)));
+            SeekBar slider = new SeekBar(this);
+            slider.setMax(range[1] - range[0]);
+            slider.setProgress(musicEqualizer.getBandLevel(band) - range[0]);
+            row.addView(slider, new LinearLayout.LayoutParams(0, dp(42), 1));
+            TextView value = text(String.format(java.util.Locale.US, "%.1f dB",
+                musicEqualizer.getBandLevel(band) / 100.0), 10, Color.rgb(103, 232, 249), true);
+            row.addView(value, new LinearLayout.LayoutParams(dp(52), dp(42)));
+            slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                    if (!fromUser || musicEqualizer == null) return;
+                    short level = (short) (progress + range[0]);
+                    saveEqualizerBand(bandIndex, level);
+                    value.setText(String.format(java.util.Locale.US, "%.1f dB", level / 100.0));
+                }
+                @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+                @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+            });
+            playerModuleScreen.addView(row);
+        }
+    }
+
+    private void buildLyricsModule() {
+        Button back = button("‹  Voltar à central");
+        playerModuleScreen.addView(back, new LinearLayout.LayoutParams(-1, dp(42)));
+        back.setOnClickListener(v -> showPlayerHome());
+        TextView heading = text("LETRAS DA MÚSICA", 15, Color.rgb(103, 232, 249), true);
+        playerModuleScreen.addView(heading, new LinearLayout.LayoutParams(-1, dp(40)));
+        currentLyricsUri = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
+            ? musicUris.get(currentMusicIndex) : null;
+        EditText editor = new EditText(this);
+        editor.setTextSize(12);
+        editor.setTextColor(Color.WHITE);
+        editor.setHintTextColor(Color.rgb(125, 145, 170));
+        editor.setGravity(Gravity.TOP | Gravity.START);
+        editor.setMinLines(5);
+        editor.setMaxLines(9);
+        editor.setHint("[00:12.00] Primeira linha\n[00:17.50] Segunda linha\nOu letras sem marcação de tempo");
+        editor.setText(currentLyricsUri == null ? "" : trackLyrics.getOrDefault(currentLyricsUri, ""));
+        playerModuleScreen.addView(editor, new LinearLayout.LayoutParams(-1, dp(150)));
+        Button save = button("SALVAR LETRA");
+        playerModuleScreen.addView(save, new LinearLayout.LayoutParams(-1, dp(42)));
+        save.setOnClickListener(v -> {
+            if (currentLyricsUri == null) {
+                setMusicStatus("Selecione ou reproduza uma música antes de salvar a letra.");
+                return;
+            }
+            trackLyrics.put(currentLyricsUri, editor.getText().toString());
+            persistMusicCollections();
+            renderLyricsAtCurrentPosition();
+            setMusicStatus("Letra salva para esta música.");
+        });
+        lyricsScroll = new ScrollView(this);
+        lyricsScroll.setVerticalScrollBarEnabled(false);
+        lyricsDisplay = text("A letra sincronizada aparecerá aqui durante a reprodução.", 13,
+            Color.rgb(190, 205, 225), false);
+        lyricsDisplay.setPadding(dp(10), dp(12), dp(10), dp(12));
+        lyricsScroll.addView(lyricsDisplay);
+        LinearLayout.LayoutParams lyricsParams = new LinearLayout.LayoutParams(-1, dp(150));
+        lyricsParams.topMargin = dp(6);
+        playerModuleScreen.addView(lyricsScroll, lyricsParams);
+        renderLyricsAtCurrentPosition();
+    }
+
+    private long lyricTimestampMillis(String line) {
+        Matcher matcher = Pattern.compile("^\\s*\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]").matcher(line);
+        if (!matcher.find()) return -1L;
+        try {
+            long minutes = Long.parseLong(matcher.group(1));
+            long seconds = Long.parseLong(matcher.group(2));
+            String fraction = matcher.group(3);
+            long millis = fraction == null ? 0L
+                : Long.parseLong(fraction.length() == 1 ? fraction + "00"
+                    : fraction.length() == 2 ? fraction + "0" : fraction);
+            return (minutes * 60L + seconds) * 1000L + millis;
+        } catch (Exception ignored) { return -1L; }
+    }
+
+    private void renderLyricsAtCurrentPosition() {
+        if (lyricsDisplay == null) return;
+        String uri = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
+            ? musicUris.get(currentMusicIndex) : currentLyricsUri;
+        String lyrics = uri == null ? "" : trackLyrics.getOrDefault(uri, "");
+        String[] lines = lyrics.split("\\r?\\n");
+        if (lines.length == 0 || lyrics.trim().isEmpty()) {
+            lyricsDisplay.setText("Nenhuma letra salva para esta música. Adicione a letra acima.");
+            return;
+        }
+        long position = 0L;
+        try { if (musicPlayer != null && musicPlayer.isPlaying()) position = musicPlayer.getCurrentPosition(); }
+        catch (Exception ignored) { }
+        int activeLine = -1;
+        for (int i = 0; i < lines.length; i++) {
+            long stamp = lyricTimestampMillis(lines[i]);
+            if (stamp >= 0 && stamp <= position) activeLine = i;
+        }
+        SpannableStringBuilder styled = new SpannableStringBuilder();
+        for (int i = 0; i < lines.length; i++) {
+            int start = styled.length();
+            String visible = lines[i].replaceFirst("^\\s*\\[\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?\\]\\s*", "");
+            styled.append(visible);
+            if (i < lines.length - 1) styled.append("\\n");
+            if (i == activeLine) {
+                styled.setSpan(new ForegroundColorSpan(Color.rgb(103, 232, 249)), start, styled.length(), 0);
+                styled.setSpan(new StyleSpan(Typeface.BOLD), start, styled.length(), 0);
+            }
+        }
+        lyricsDisplay.setText(styled);
+        if (activeLine >= 0 && lyricsScroll != null) {
+            lyricsScroll.post(() -> {
+                if (lyricsDisplay != null) lyricsScroll.smoothScrollTo(0,
+                    Math.max(0, activeLine * lyricsDisplay.getLineHeight()));
+            });
+        }
+    }
+
+    private final Runnable lyricsSyncTask = new Runnable() {
+        @Override public void run() {
+            if (musicPlayer != null && musicPlayer.isPlaying()) {
+                renderLyricsAtCurrentPosition();
+                handler.postDelayed(this, 350L);
+            }
+        }
+    };
+
+    private void startLyricsSynchronization() {
+        handler.removeCallbacks(lyricsSyncTask);
+        handler.post(lyricsSyncTask);
+    }
+
+    private void stopLyricsSynchronization() {
+        handler.removeCallbacks(lyricsSyncTask);
+    }
+
     private void setMusicStatus(String message) {
         if (musicStatus != null) musicStatus.setText(message);
     }
@@ -1335,9 +1564,12 @@ public class FloatingOverlayService extends Service {
             musicPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
             musicPlayer.setDataSource(this, Uri.parse(musicUris.get(index)));
             musicPlayer.setOnPreparedListener(mp -> {
+                attachMusicEqualizer(mp.getAudioSessionId());
                 mp.start();
-                updateMusicControls("Tocando: " + trackTitle(musicUris.get(currentMusicIndex)));
+                currentLyricsUri = musicUris.get(currentMusicIndex);
+                updateMusicControls("Tocando: " + trackTitle(currentLyricsUri));
                 updateForegroundMusicNotification();
+                startLyricsSynchronization();
             });
             musicPlayer.setOnCompletionListener(mp -> {
                 if (repeatMode == 2) playMusic(currentMusicIndex);
@@ -1409,6 +1641,11 @@ public class FloatingOverlayService extends Service {
     }
 
     private void stopMusicPlayerOnly() {
+        stopLyricsSynchronization();
+        if (musicEqualizer != null) {
+            try { musicEqualizer.setEnabled(false); musicEqualizer.release(); } catch (Exception ignored) { }
+            musicEqualizer = null;
+        }
         if (musicPlayer != null) {
             try { musicPlayer.setOnCompletionListener(null); musicPlayer.stop(); } catch (Exception ignored) { }
             try { musicPlayer.release(); } catch (Exception ignored) { }
