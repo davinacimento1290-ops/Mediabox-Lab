@@ -62,6 +62,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -96,6 +97,11 @@ public class FloatingOverlayService extends Service {
     private final ArrayList<String> musicUris = new ArrayList<>();
     private final ArrayList<String> musicTrashUris = new ArrayList<>();
     private final HashMap<String, JSONObject> musicMetadata = new HashMap<>();
+    private final HashMap<String, ArrayList<String>> musicPlaylists = new HashMap<>();
+    private final LinkedHashSet<String> favoriteMusicUris = new LinkedHashSet<>();
+    private final ArrayList<String> playbackQueue = new ArrayList<>();
+    private boolean shuffleEnabled = false;
+    private int repeatMode = 0; // 0=desligado, 1=fila, 2=faixa
     private int currentMusicIndex = -1;
 
     private boolean panelOpen;
@@ -411,6 +417,18 @@ public class FloatingOverlayService extends Service {
         addMusicButton.setOnClickListener(v -> abrirSeletorDeMusicas());
         trashButton.setOnClickListener(v -> showMusicTrash());
 
+        LinearLayout collectionActions = new LinearLayout(this);
+        collectionActions.setOrientation(LinearLayout.HORIZONTAL);
+        Button playlistsButton = button("♫  PLAYLISTS");
+        Button favoritesButton = button("★  FAVORITOS");
+        LinearLayout.LayoutParams collectionButtonParams = new LinearLayout.LayoutParams(0, dp(42), 1);
+        collectionButtonParams.setMargins(dp(2), dp(3), dp(2), dp(3));
+        collectionActions.addView(playlistsButton, collectionButtonParams);
+        collectionActions.addView(favoritesButton, new LinearLayout.LayoutParams(0, dp(42), 1));
+        playerLibraryScreen.addView(collectionActions);
+        playlistsButton.setOnClickListener(v -> showPlaylistsDialog());
+        favoritesButton.setOnClickListener(v -> playFavorites());
+
         LinearLayout musicControls = new LinearLayout(this);
         musicControls.setGravity(Gravity.CENTER);
         musicControls.setOrientation(LinearLayout.HORIZONTAL);
@@ -430,6 +448,27 @@ public class FloatingOverlayService extends Service {
         previousMusicButton.setOnClickListener(v -> playPreviousMusic());
         nextMusicButton.setOnClickListener(v -> playNextMusic());
         musicPlayButton.setOnClickListener(v -> toggleMusicPlayback());
+
+        LinearLayout playbackModes = new LinearLayout(this);
+        playbackModes.setOrientation(LinearLayout.HORIZONTAL);
+        Button shuffleButton = button("⇄  ALEATÓRIO");
+        Button repeatButton = button("↻  REPETIR: OFF");
+        LinearLayout.LayoutParams modeButtonParams = new LinearLayout.LayoutParams(0, dp(38), 1);
+        modeButtonParams.setMargins(dp(2), dp(2), dp(2), dp(4));
+        playbackModes.addView(shuffleButton, modeButtonParams);
+        playbackModes.addView(repeatButton, new LinearLayout.LayoutParams(0, dp(38), 1));
+        playerLibraryScreen.addView(playbackModes);
+        shuffleButton.setOnClickListener(v -> {
+            shuffleEnabled = !shuffleEnabled;
+            shuffleButton.setText(shuffleEnabled ? "⇄  ALEATÓRIO: ON" : "⇄  ALEATÓRIO");
+            persistMusicCollections();
+        });
+        repeatButton.setOnClickListener(v -> {
+            repeatMode = (repeatMode + 1) % 3;
+            repeatButton.setText(repeatMode == 0 ? "↻  REPETIR: OFF"
+                : repeatMode == 1 ? "↻  REPETIR: FILA" : "↻  REPETIR: FAIXA");
+            persistMusicCollections();
+        });
 
         musicSearchInput = new EditText(this);
         musicSearchInput.setSingleLine(true);
@@ -676,6 +715,29 @@ public class FloatingOverlayService extends Service {
         musicMetadata.clear();
         SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
         try {
+            JSONObject savedPlaylists = new JSONObject(prefs.getString("playlists", "{}"));
+            java.util.Iterator<String> playlistNames = savedPlaylists.keys();
+            while (playlistNames.hasNext()) {
+                String name = playlistNames.next();
+                JSONArray tracks = savedPlaylists.optJSONArray(name);
+                ArrayList<String> items = new ArrayList<>();
+                if (tracks != null) {
+                    for (int i = 0; i < tracks.length(); i++) {
+                        String uri = tracks.optString(i, "");
+                        if (uri.startsWith("file://")) items.add(uri);
+                    }
+                }
+                musicPlaylists.put(name, items);
+            }
+            JSONArray savedFavorites = new JSONArray(prefs.getString("favorites", "[]"));
+            for (int i = 0; i < savedFavorites.length(); i++) {
+                String uri = savedFavorites.optString(i, "");
+                if (uri.startsWith("file://")) favoriteMusicUris.add(uri);
+            }
+            shuffleEnabled = prefs.getBoolean("shuffle", false);
+            repeatMode = Math.max(0, Math.min(2, prefs.getInt("repeat_mode", 0)));
+        } catch (Exception ignored) { }
+        try {
             JSONArray savedTrash = new JSONArray(prefs.getString("trash", "[]"));
             for (int i = 0; i < savedTrash.length(); i++) {
                 String uri = savedTrash.optString(i, "");
@@ -725,10 +787,26 @@ public class FloatingOverlayService extends Service {
         }
         JSONArray trash = new JSONArray();
         for (String uri : musicTrashUris) trash.put(uri);
+        JSONObject playlists = new JSONObject();
+        for (String name : musicPlaylists.keySet()) {
+            JSONArray tracks = new JSONArray();
+            for (String uri : musicPlaylists.get(name)) tracks.put(uri);
+            try { playlists.put(name, tracks); } catch (Exception ignored) { }
+        }
+        JSONArray favorites = new JSONArray();
+        for (String uri : favoriteMusicUris) favorites.put(uri);
         getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
             .putString("playlist", saved.toString())
             .putString("trash", trash.toString())
-            .putString("metadata", metadata.toString()).apply();
+            .putString("metadata", metadata.toString())
+            .putString("playlists", playlists.toString())
+            .putString("favorites", favorites.toString())
+            .putBoolean("shuffle", shuffleEnabled)
+            .putInt("repeat_mode", repeatMode).apply();
+    }
+
+    private void persistMusicCollections() {
+        persistMusicPlaylist();
     }
 
     private JSONObject readTrackMetadata(File file) {
@@ -894,7 +972,11 @@ public class FloatingOverlayService extends Service {
             LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(-1, dp(58));
             itemParams.bottomMargin = dp(6);
             playlistContainer.addView(item, itemParams);
-            item.setOnClickListener(v -> playMusic(index));
+            item.setOnClickListener(v -> {
+                playbackQueue.clear();
+                playbackQueue.addAll(musicUris);
+                playMusic(index);
+            });
             item.setOnLongClickListener(v -> {
                 showTrackOptions(index);
                 return true;
@@ -913,8 +995,12 @@ public class FloatingOverlayService extends Service {
         if (index < 0 || index >= musicUris.size()) return;
         new AlertDialog.Builder(this)
             .setTitle(trackTitle(musicUris.get(index)))
-            .setItems(new String[]{"Editar informações", "Mover para a lixeira"}, (dialog, choice) -> {
+            .setItems(new String[]{"Editar informações", "Adicionar/remover dos favoritos",
+                "Adicionar a uma playlist", "Mover para a lixeira"}, (dialog, choice) -> {
+                String uri = musicUris.get(index);
                 if (choice == 0) showEditMusicMetadata(index);
+                else if (choice == 1) toggleFavorite(uri);
+                else if (choice == 2) showAddTrackToPlaylist(uri);
                 else moveTrackToTrash(index);
             }).show();
     }
@@ -950,6 +1036,9 @@ public class FloatingOverlayService extends Service {
         String newUri = Uri.fromFile(destination).toString();
         musicUris.remove(index);
         musicTrashUris.add(newUri);
+        favoriteMusicUris.remove(oldUri);
+        for (ArrayList<String> tracks : musicPlaylists.values()) tracks.remove(oldUri);
+        playbackQueue.remove(oldUri);
         JSONObject metadata = musicMetadata.remove(oldUri);
         if (metadata != null) musicMetadata.put(newUri, metadata);
         if (currentMusicIndex > index) currentMusicIndex--;
@@ -1000,6 +1089,10 @@ public class FloatingOverlayService extends Service {
         String newUri = Uri.fromFile(destination).toString();
         musicTrashUris.remove(index);
         musicUris.add(newUri);
+        for (ArrayList<String> tracks : musicPlaylists.values()) {
+            for (int i = 0; i < tracks.size(); i++) if (tracks.get(i).equals(oldUri)) tracks.set(i, newUri);
+        }
+        if (favoriteMusicUris.remove(oldUri)) favoriteMusicUris.add(newUri);
         JSONObject metadata = musicMetadata.remove(oldUri);
         if (metadata != null) musicMetadata.put(newUri, metadata);
         persistMusicPlaylist();
@@ -1033,8 +1126,170 @@ public class FloatingOverlayService extends Service {
             }
         }
         musicTrashUris.remove(index);
+        favoriteMusicUris.remove(uri);
+        for (ArrayList<String> tracks : musicPlaylists.values()) tracks.remove(uri);
         persistMusicPlaylist();
         setMusicStatus("Arquivo excluído permanentemente.");
+    }
+
+    private void showPlaylistsDialog() {
+        ArrayList<String> names = new ArrayList<>(musicPlaylists.keySet());
+        ArrayList<String> options = new ArrayList<>(names);
+        options.add("＋ Criar playlist");
+        if (options.size() == 1) {
+            new AlertDialog.Builder(this).setTitle("Playlists")
+                .setItems(options.toArray(new String[0]), (dialog, which) -> createMusicPlaylist()).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Suas playlists")
+            .setItems(options.toArray(new String[0]), (dialog, which) -> {
+                if (which == names.size()) createMusicPlaylist();
+                else showPlaylistActions(names.get(which));
+            }).setNegativeButton("Fechar", null).show();
+    }
+
+    private void createMusicPlaylist() {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint("Nome da playlist");
+        new AlertDialog.Builder(this).setTitle("Criar playlist").setView(input)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Criar", (dialog, which) -> {
+                String name = input.getText().toString().trim();
+                if (name.isEmpty() || musicPlaylists.containsKey(name)) {
+                    setMusicStatus("Nome vazio ou já utilizado.");
+                    return;
+                }
+                musicPlaylists.put(name, new ArrayList<>());
+                persistMusicCollections();
+                setMusicStatus("Playlist criada: " + name);
+                showPlaylistsDialog();
+            }).show();
+    }
+
+    private void showPlaylistActions(String name) {
+        new AlertDialog.Builder(this).setTitle(name)
+            .setItems(new String[]{"Abrir/reproduzir", "Adicionar músicas da biblioteca",
+                "Renomear", "Excluir playlist"}, (dialog, which) -> {
+                if (which == 0) playMusicPlaylist(name);
+                else if (which == 1) showPlaylistTrackPicker(name);
+                else if (which == 2) renameMusicPlaylist(name);
+                else confirmDeleteMusicPlaylist(name);
+            }).show();
+    }
+
+    private void playMusicPlaylist(String name) {
+        ArrayList<String> tracks = musicPlaylists.get(name);
+        if (tracks == null) return;
+        playbackQueue.clear();
+        for (String uri : tracks) if (musicUris.contains(uri)) playbackQueue.add(uri);
+        if (playbackQueue.isEmpty()) {
+            setMusicStatus("Esta playlist ainda não tem músicas disponíveis.");
+            return;
+        }
+        int index = musicUris.indexOf(playbackQueue.get(0));
+        setMusicStatus("Playlist: " + name);
+        playMusic(index);
+    }
+
+    private void showPlaylistTrackPicker(String name) {
+        ArrayList<Integer> indices = new ArrayList<>();
+        ArrayList<String> labels = new ArrayList<>();
+        for (int i = 0; i < musicUris.size(); i++) {
+            indices.add(i);
+            labels.add(trackTitle(musicUris.get(i)) + (musicPlaylists.get(name).contains(musicUris.get(i)) ? "  ✓" : ""));
+        }
+        if (labels.isEmpty()) {
+            setMusicStatus("Adicione músicas à biblioteca primeiro.");
+            return;
+        }
+        boolean[] selected = new boolean[indices.size()];
+        ArrayList<Integer> chosen = new ArrayList<>();
+        for (int i = 0; i < indices.size(); i++) {
+            if (musicPlaylists.get(name).contains(musicUris.get(i))) {
+                selected[i] = true;
+                chosen.add(i);
+            }
+        }
+        new AlertDialog.Builder(this).setTitle("Músicas de " + name)
+            .setMultiChoiceItems(labels.toArray(new String[0]), selected, (dialog, which, checked) -> {
+                if (checked && !chosen.contains(which)) chosen.add(which);
+                else if (!checked) chosen.remove(Integer.valueOf(which));
+            }).setNegativeButton("Cancelar", null)
+            .setPositiveButton("Salvar", (dialog, which) -> {
+                ArrayList<String> tracks = musicPlaylists.get(name);
+                tracks.clear();
+                for (int selectedIndex : chosen) tracks.add(musicUris.get(indices.get(selectedIndex)));
+                persistMusicCollections();
+                setMusicStatus("Playlist atualizada: " + name);
+            }).show();
+    }
+
+    private void showAddTrackToPlaylist(String uri) {
+        if (musicPlaylists.isEmpty()) {
+            createMusicPlaylist();
+            return;
+        }
+        ArrayList<String> names = new ArrayList<>(musicPlaylists.keySet());
+        new AlertDialog.Builder(this).setTitle("Adicionar a uma playlist")
+            .setItems(names.toArray(new String[0]), (dialog, which) -> {
+                ArrayList<String> tracks = musicPlaylists.get(names.get(which));
+                if (!tracks.contains(uri)) tracks.add(uri);
+                persistMusicCollections();
+                setMusicStatus("Adicionada a " + names.get(which));
+            }).show();
+    }
+
+    private void renameMusicPlaylist(String oldName) {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setText(oldName);
+        new AlertDialog.Builder(this).setTitle("Renomear playlist").setView(input)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Salvar", (dialog, which) -> {
+                String newName = input.getText().toString().trim();
+                if (newName.isEmpty() || (!newName.equals(oldName) && musicPlaylists.containsKey(newName))) {
+                    setMusicStatus("Nome vazio ou já utilizado.");
+                    return;
+                }
+                ArrayList<String> tracks = musicPlaylists.remove(oldName);
+                musicPlaylists.put(newName, tracks);
+                persistMusicCollections();
+                showPlaylistsDialog();
+            }).show();
+    }
+
+    private void confirmDeleteMusicPlaylist(String name) {
+        new AlertDialog.Builder(this).setTitle("Excluir playlist?")
+            .setMessage("As músicas originais continuarão na biblioteca.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Excluir", (dialog, which) -> {
+                musicPlaylists.remove(name);
+                persistMusicCollections();
+                setMusicStatus("Playlist excluída.");
+            }).show();
+    }
+
+    private void toggleFavorite(String uri) {
+        if (favoriteMusicUris.contains(uri)) {
+            favoriteMusicUris.remove(uri);
+            setMusicStatus("Removida dos favoritos.");
+        } else {
+            favoriteMusicUris.add(uri);
+            setMusicStatus("Adicionada aos favoritos.");
+        }
+        persistMusicCollections();
+        renderMusicPlaylist();
+    }
+
+    private void playFavorites() {
+        playbackQueue.clear();
+        for (String uri : favoriteMusicUris) if (musicUris.contains(uri)) playbackQueue.add(uri);
+        if (playbackQueue.isEmpty()) {
+            setMusicStatus("Você ainda não adicionou favoritos.");
+            return;
+        }
+        playMusic(musicUris.indexOf(playbackQueue.get(0)));
     }
 
     private void setMusicStatus(String message) {
@@ -1051,6 +1306,12 @@ public class FloatingOverlayService extends Service {
 
     private void playMusic(int index) {
         if (index < 0 || index >= musicUris.size()) return;
+        String selectedUri = musicUris.get(index);
+        if (playbackQueue.isEmpty()) playbackQueue.addAll(musicUris);
+        if (!playbackQueue.contains(selectedUri)) {
+            playbackQueue.clear();
+            playbackQueue.addAll(musicUris);
+        }
         stopMusicPlayerOnly();
         currentMusicIndex = index;
         try {
@@ -1063,7 +1324,10 @@ public class FloatingOverlayService extends Service {
                 updateMusicControls("Tocando: " + trackTitle(musicUris.get(currentMusicIndex)));
                 updateForegroundMusicNotification();
             });
-            musicPlayer.setOnCompletionListener(mp -> playNextMusic());
+            musicPlayer.setOnCompletionListener(mp -> {
+                if (repeatMode == 2) playMusic(currentMusicIndex);
+                else playNextMusic();
+            });
             musicPlayer.setOnErrorListener((mp, what, extra) -> {
                 setMusicStatus("Não foi possível reproduzir este arquivo de áudio.");
                 stopMusicPlayerOnly();
@@ -1098,15 +1362,39 @@ public class FloatingOverlayService extends Service {
     }
 
     private void playNextMusic() {
-        if (musicUris.isEmpty()) { setMusicStatus("Sua biblioteca está vazia."); return; }
-        int next = currentMusicIndex < 0 ? 0 : (currentMusicIndex + 1) % musicUris.size();
-        playMusic(next);
+        if (playbackQueue.isEmpty()) playbackQueue.addAll(musicUris);
+        if (playbackQueue.isEmpty()) { setMusicStatus("Sua biblioteca está vazia."); return; }
+        String currentUri = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
+            ? musicUris.get(currentMusicIndex) : null;
+        int position = currentUri == null ? -1 : playbackQueue.indexOf(currentUri);
+        if (repeatMode == 1 && position == playbackQueue.size() - 1) {
+            playMusic(musicUris.indexOf(playbackQueue.get(0)));
+            return;
+        }
+        if (position == playbackQueue.size() - 1 && repeatMode == 0) {
+            stopMusicPlayerOnly();
+            currentMusicIndex = -1;
+            updateMusicControls("Fim da fila de reprodução.");
+            return;
+        }
+        int nextPosition;
+        if (shuffleEnabled && playbackQueue.size() > 1) {
+            do { nextPosition = (int) (Math.random() * playbackQueue.size()); }
+            while (nextPosition == position);
+        } else nextPosition = (position + 1) % playbackQueue.size();
+        int nextIndex = musicUris.indexOf(playbackQueue.get(nextPosition));
+        if (nextIndex >= 0) playMusic(nextIndex);
     }
 
     private void playPreviousMusic() {
-        if (musicUris.isEmpty()) { setMusicStatus("Sua biblioteca está vazia."); return; }
-        int previous = currentMusicIndex <= 0 ? musicUris.size() - 1 : currentMusicIndex - 1;
-        playMusic(previous);
+        if (playbackQueue.isEmpty()) playbackQueue.addAll(musicUris);
+        if (playbackQueue.isEmpty()) { setMusicStatus("Sua biblioteca está vazia."); return; }
+        String currentUri = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
+            ? musicUris.get(currentMusicIndex) : null;
+        int position = currentUri == null ? -1 : playbackQueue.indexOf(currentUri);
+        int previousPosition = position <= 0 ? playbackQueue.size() - 1 : position - 1;
+        int previousIndex = musicUris.indexOf(playbackQueue.get(previousPosition));
+        if (previousIndex >= 0) playMusic(previousIndex);
     }
 
     private void stopMusicPlayerOnly() {
