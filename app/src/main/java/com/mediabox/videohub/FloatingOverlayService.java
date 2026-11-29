@@ -124,6 +124,7 @@ public class FloatingOverlayService extends Service {
     private MediaSession mediaSession;
     private Equalizer musicEqualizer;
     private TextView lyricsDisplay;
+    private EditText lyricsEditor;
     private ScrollView lyricsScroll;
     private final HashMap<String, String> trackLyrics = new HashMap<>();
     private final java.util.HashSet<String> lyricLookupInProgress = new java.util.HashSet<>();
@@ -2249,6 +2250,7 @@ public class FloatingOverlayService extends Service {
         currentLyricsUri = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
             ? musicUris.get(currentMusicIndex) : null;
         EditText editor = new EditText(this);
+        lyricsEditor = editor;
         editor.setTextSize(12);
         editor.setTextColor(Color.WHITE);
         editor.setHintTextColor(Color.rgb(125, 145, 170));
@@ -2372,6 +2374,7 @@ public class FloatingOverlayService extends Service {
                     trackLyrics.put(uri, result);
                     persistMusicCollections();
                     if (uri.equals(currentLyricsUri)) renderLyricsAtCurrentPosition();
+                    if (uri.equals(currentLyricsUri) && lyricsEditor != null) lyricsEditor.setText(result);
                     if (uri.equals(currentLyricsUri) && lyricsDisplay != null) lyricsDisplay.setText(result);
                     if (uri.equals(currentLyricsUri)) setMusicStatus("Letra encontrada automaticamente.");
                 } else if (uri.equals(currentLyricsUri) && lyricsDisplay != null) {
@@ -3639,6 +3642,7 @@ public class FloatingOverlayService extends Service {
         progressBar = null; previewButton = null; downloadButton = null;
         playerContent = null; playerHome = null; playerLibraryScreen = null; playerModuleScreen = null;
         playlistContainer = null; musicStatus = null; musicPlayButton = null; musicSearchInput = null;
+        lyricsDisplay = null; lyricsEditor = null; lyricsScroll = null;
         musicSeekBar = null; musicVolumeBar = null; playbackTimeText = null; userSeeking = false;
         handler.removeCallbacks(playbackProgressTask);
     }
