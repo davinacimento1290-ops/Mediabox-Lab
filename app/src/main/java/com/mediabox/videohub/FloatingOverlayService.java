@@ -638,6 +638,8 @@ public class FloatingOverlayService extends Service {
     }
 
     private void showPlayerHome() {
+        releaseMusicVisualizer();
+        visualizerBarsView = null;
         if (playerHome != null) playerHome.setVisibility(View.VISIBLE);
         if (playerLibraryScreen != null) playerLibraryScreen.setVisibility(View.GONE);
         if (playerModuleScreen != null) playerModuleScreen.setVisibility(View.GONE);
@@ -655,6 +657,10 @@ public class FloatingOverlayService extends Service {
         if (playerHome != null) playerHome.setVisibility(View.GONE);
         if (playerLibraryScreen != null) playerLibraryScreen.setVisibility(View.GONE);
         if (playerModuleScreen == null) return;
+        if (!"visualizer".equals(module)) {
+            releaseMusicVisualizer();
+            visualizerBarsView = null;
+        }
         playerModuleScreen.removeAllViews();
         if ("equalizer".equals(module)) {
             buildEqualizerModule();
@@ -2181,21 +2187,22 @@ public class FloatingOverlayService extends Service {
                     temporary.delete();
                     throw new Exception("Não foi possível salvar a capa.");
                 }
+                final File savedTarget = target;
                 handler.post(() -> {
                     JSONObject metadata = metadataFor(trackUri);
                     String oldPath = metadata.optString("coverPath", "");
                     try {
-                        metadata.put("coverPath", target.getAbsolutePath());
+                        metadata.put("coverPath", savedTarget.getAbsolutePath());
                         musicMetadata.put(trackUri, metadata);
                         persistMusicPlaylist();
                         renderMusicPlaylist();
-                        if (!oldPath.isEmpty() && !oldPath.equals(target.getAbsolutePath())) {
+                        if (!oldPath.isEmpty() && !oldPath.equals(savedTarget.getAbsolutePath())) {
                             File old = new File(oldPath);
                             if (old.isFile()) old.delete();
                         }
                         setMusicStatus("Capa personalizada salva.");
                     } catch (Exception error) {
-                        target.delete();
+                        savedTarget.delete();
                         setMusicStatus("Não foi possível aplicar a capa.");
                     }
                 });
@@ -2320,8 +2327,8 @@ public class FloatingOverlayService extends Service {
                 sleepTimerDeadline = 0L;
                 getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
                     .putLong("sleep_timer_deadline", 0L).apply();
-                stopMusicPlayerOnly();
                 persistPlaybackSession();
+                stopMusicPlayerOnly();
                 updateForegroundMusicNotification();
                 setMusicStatus("Temporizador concluído. Reprodução pausada.");
                 Toast.makeText(FloatingOverlayService.this,
@@ -2438,7 +2445,7 @@ public class FloatingOverlayService extends Service {
             try { musicVisualizer.release(); } catch (Exception ignored) { }
             musicVisualizer = null;
         }
-        visualizerBarsView = null;
+        if (visualizerBarsView != null) visualizerBarsView.setWaveform(new byte[0]);
     }
 
     private final class VisualizerBarsView extends View {
@@ -2505,10 +2512,12 @@ public class FloatingOverlayService extends Service {
             }
         } catch (Exception ignored) { }
         if (playbackQueue.isEmpty()) playbackQueue.addAll(musicUris);
-        pendingResumePosition = Math.max(0L, prefs.getInt("session_position", 0));
-        resumeAfterPrepare = prefs.getBoolean("session_playing", false);
+        long savedPosition = Math.max(0L, prefs.getInt("session_position", 0));
+        boolean wasPlaying = prefs.getBoolean("session_playing", false);
         playMusic(index);
-        setMusicStatus(resumeAfterPrepare ? "Restaurando última reprodução..." : "Última faixa recuperada.");
+        pendingResumePosition = savedPosition;
+        resumeAfterPrepare = wasPlaying;
+        setMusicStatus(wasPlaying ? "Restaurando última reprodução..." : "Última faixa recuperada.");
     }
 
 
@@ -2697,6 +2706,7 @@ public class FloatingOverlayService extends Service {
 
     private void closePanel() {
         releaseMusicVisualizer();
+        visualizerBarsView = null;
         if (videoPreview != null) {
             videoPreview.stopPlayback();
             videoPreview = null;
