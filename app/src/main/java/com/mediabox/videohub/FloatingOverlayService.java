@@ -1632,7 +1632,9 @@ public class FloatingOverlayService extends Service {
                 musicPlaylists.put(name, new ArrayList<>());
                 persistMusicCollections();
                 setMusicStatus("Playlist criada: " + name);
-                showPlaylistsDialog();
+                if (playerModuleScreen != null && playerModuleScreen.getVisibility() == View.VISIBLE) {
+                    buildPlaylistsModule();
+                } else showPlaylistsDialog();
             }).show();
     }
 
@@ -2319,8 +2321,9 @@ public class FloatingOverlayService extends Service {
             list.addView(item, p);
             item.setOnClickListener(v -> {
                 playbackQueue.clear();
-                playbackQueue.addAll(favoriteMusicUris);
-                playbackQueue.removeIf(saved -> !musicUris.contains(saved));
+                for (String favorite : favoriteMusicUris) {
+                    if (musicUris.contains(favorite)) playbackQueue.add(favorite);
+                }
                 playMusic(musicUris.indexOf(uri));
             });
             item.setOnLongClickListener(v -> {
@@ -2328,8 +2331,9 @@ public class FloatingOverlayService extends Service {
                     .setItems(new String[]{"Reproduzir", "Remover dos favoritos"}, (d, choice) -> {
                         if (choice == 0) {
                             playbackQueue.clear();
-                            playbackQueue.addAll(favoriteMusicUris);
-                            playbackQueue.removeIf(saved -> !musicUris.contains(saved));
+                            for (String favorite : favoriteMusicUris) {
+                                if (musicUris.contains(favorite)) playbackQueue.add(favorite);
+                            }
                             playMusic(musicUris.indexOf(uri));
                         } else {
                             toggleFavorite(uri);
