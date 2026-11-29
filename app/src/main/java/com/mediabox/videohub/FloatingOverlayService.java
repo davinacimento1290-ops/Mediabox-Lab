@@ -1696,130 +1696,176 @@ public class FloatingOverlayService extends Service {
         return source.renameTo(destination);
     }
 
+    private File uniqueMusicDestination(File directory, String originalName) {
+        if (directory == null || originalName == null || originalName.trim().isEmpty()) return null;
+        if (!directory.exists() && !directory.mkdirs()) return null;
+        if (!directory.isDirectory()) return null;
+        File destination = new File(directory, originalName);
+        if (!destination.exists()) return destination;
+        String extension = "";
+        String base = originalName;
+        int dot = originalName.lastIndexOf('.');
+        if (dot > 0) {
+            base = originalName.substring(0, dot);
+            extension = originalName.substring(dot);
+        }
+        return new File(directory, base + "_" + UUID.randomUUID().toString() + extension);
+    }
+
+    private boolean moveFileSafely(File source, File destination) {
+        if (source == null || destination == null || !source.isFile() || !source.canRead()) return false;
+        File parent = destination.getParentFile();
+        if (parent == null || (!parent.exists() && !parent.mkdirs()) || !parent.isDirectory()) return false;
+        if (destination.exists()) return false;
+        return source.renameTo(destination);
+    }
+
     private void moveTrackToTrash(int index) {
         if (index < 0 || index >= musicUris.size()) return;
-        String oldUri = musicUris.get(index);
-        File source = fileFromMusicUri(oldUri);
-        if (source == null) {
-            setMusicStatus("Arquivo da biblioteca não encontrado.");
-            return;
+        try {
+            String oldUri = musicUris.get(index);
+            File source = fileFromMusicUri(oldUri);
+            File trashDirectory = new File(getFilesDir(), "music-trash");
+            File destination = source == null ? null : uniqueMusicDestination(trashDirectory, source.getName());
+            if (!moveFileSafely(source, destination)) {
+                setMusicStatus("Não foi possível mover a música para a lixeira. O arquivo foi mantido na biblioteca.");
+                return;
+            }
+            boolean removedCurrentTrack = currentMusicIndex == index;
+            if (removedCurrentTrack) {
+                stopMusicPlayerOnly();
+                getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+                    .remove("session_uri").remove("session_position").remove("session_playing")
+                    .remove("session_queue").apply();
+            }
+            String newUri = Uri.fromFile(destination).toString();
+            musicUris.remove(index);
+            musicTrashUris.add(newUri);
+            favoriteMusicUris.remove(oldUri);
+            for (ArrayList<String> tracks : musicPlaylists.values()) tracks.remove(oldUri);
+            playbackQueue.remove(oldUri);
+            String savedLyrics = trackLyrics.remove(oldUri);
+            if (savedLyrics != null) trackLyrics.put(newUri, savedLyrics);
+            JSONObject metadata = musicMetadata.remove(oldUri);
+            if (metadata != null) musicMetadata.put(newUri, metadata);
+            if (currentMusicIndex > index) currentMusicIndex--;
+            else if (currentMusicIndex == index) currentMusicIndex = -1;
+            persistMusicPlaylist();
+            renderMusicPlaylist();
+            updateMusicControls("Música movida para a lixeira. Você pode restaurá-la depois.");
+            updateForegroundMusicNotification();
+        } catch (RuntimeException error) {
+            setMusicStatus("A lixeira não conseguiu mover essa música. A biblioteca foi preservada.");
         }
-        File trashDirectory = new File(getFilesDir(), "music-trash");
-        File destination = new File(trashDirectory, source.getName());
-        if (!moveFileSafely(source, destination)) {
-            setMusicStatus("Não foi possível mover a música para a lixeira.");
-            return;
-        }
-        boolean removedCurrentTrack = currentMusicIndex == index;
-        if (removedCurrentTrack) {
-            stopMusicPlayerOnly();
-            getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
-                .remove("session_uri").remove("session_position").remove("session_playing")
-                .remove("session_queue").apply();
-        }
-        String newUri = Uri.fromFile(destination).toString();
-        musicUris.remove(index);
-        musicTrashUris.add(newUri);
-        favoriteMusicUris.remove(oldUri);
-        for (ArrayList<String> tracks : musicPlaylists.values()) tracks.remove(oldUri);
-        playbackQueue.remove(oldUri);
-        String savedLyrics = trackLyrics.remove(oldUri);
-        if (savedLyrics != null) trackLyrics.put(newUri, savedLyrics);
-        JSONObject metadata = musicMetadata.remove(oldUri);
-        if (metadata != null) musicMetadata.put(newUri, metadata);
-        if (currentMusicIndex > index) currentMusicIndex--;
-        else if (currentMusicIndex == index) currentMusicIndex = -1;
-        persistMusicPlaylist();
-        renderMusicPlaylist();
-        updateMusicControls("Música movida para a lixeira. Você pode restaurá-la depois.");
-        updateForegroundMusicNotification();
     }
 
     private void showMusicTrash() {
-        if (musicTrashUris.isEmpty()) {
-            new AlertDialog.Builder(this).setTitle("Lixeira").setMessage("A lixeira está vazia.")
-                .setPositiveButton("Fechar", null).show();
-            return;
-        }
-        String[] labels = new String[musicTrashUris.size()];
-        for (int i = 0; i < musicTrashUris.size(); i++) {
-            String uri = musicTrashUris.get(i);
-            JSONObject metadata = metadataFor(uri);
-            String title = metadata.optString("title", "");
-            if (title.isEmpty()) title = musicDisplayName(uri);
-            labels[i] = title + "  •  Restaurar ou excluir";
-        }
-        new AlertDialog.Builder(this).setTitle("Lixeira do MEDIABOX")
-            .setItems(labels, (dialog, index) -> showTrashItemActions(index)).setNegativeButton("Fechar", null).show();
-    }
-
-    private void showTrashItemActions(int index) {
-        if (index < 0 || index >= musicTrashUris.size()) return;
-        new AlertDialog.Builder(this)
-            .setTitle("Item da lixeira")
-            .setItems(new String[]{"Restaurar para a biblioteca", "Excluir permanentemente"}, (dialog, choice) -> {
-                if (choice == 0) restoreTrashItem(index);
-                else confirmPermanentDelete(index);
-            }).show();
-    }
-
-    private void restoreTrashItem(int index) {
-        if (index < 0 || index >= musicTrashUris.size()) return;
-        String oldUri = musicTrashUris.get(index);
-        File source = fileFromMusicUri(oldUri);
-        File library = new File(getFilesDir(), "music-library");
-        File destination = new File(library, source == null ? "" : source.getName());
-        if (!moveFileSafely(source, destination)) {
-            setMusicStatus("Não foi possível restaurar o arquivo.");
-            return;
-        }
-        String newUri = Uri.fromFile(destination).toString();
-        musicTrashUris.remove(index);
-        musicUris.add(newUri);
-        for (ArrayList<String> tracks : musicPlaylists.values()) {
-            for (int i = 0; i < tracks.size(); i++) if (tracks.get(i).equals(oldUri)) tracks.set(i, newUri);
-        }
-        if (favoriteMusicUris.remove(oldUri)) favoriteMusicUris.add(newUri);
-        String savedLyrics = trackLyrics.remove(oldUri);
-        if (savedLyrics != null) trackLyrics.put(newUri, savedLyrics);
-        JSONObject metadata = musicMetadata.remove(oldUri);
-        if (metadata != null) musicMetadata.put(newUri, metadata);
-        persistMusicPlaylist();
-        renderMusicPlaylist();
-        setMusicStatus("Música restaurada para a biblioteca.");
-    }
-
-    private void confirmPermanentDelete(int index) {
-        if (index < 0 || index >= musicTrashUris.size()) return;
-        new AlertDialog.Builder(this)
-            .setTitle("Excluir permanentemente?")
-            .setMessage("O arquivo será apagado do armazenamento privado do MEDIABOX e não poderá ser restaurado.")
-            .setNegativeButton("Cancelar", null)
-            .setPositiveButton("Excluir", (dialog, which) -> deleteTrashItem(index)).show();
-    }
-
-    private void deleteTrashItem(int index) {
-        if (index < 0 || index >= musicTrashUris.size()) return;
-        String uri = musicTrashUris.get(index);
-        File file = fileFromMusicUri(uri);
-        if (file != null && file.exists() && !file.delete()) {
-            setMusicStatus("Não foi possível excluir o arquivo.");
-            return;
-        }
-        JSONObject metadata = musicMetadata.remove(uri);
-        if (metadata != null) {
-            String coverPath = metadata.optString("coverPath", "");
-            if (!coverPath.isEmpty()) {
-                File cover = new File(coverPath);
-                if (cover.isFile()) cover.delete();
+        try {
+            ArrayList<String> snapshot = new ArrayList<>(musicTrashUris);
+            if (snapshot.isEmpty()) {
+                new AlertDialog.Builder(this).setTitle("Lixeira").setMessage("A lixeira está vazia.")
+                    .setPositiveButton("Fechar", null).show();
+                return;
             }
+            String[] labels = new String[snapshot.size()];
+            for (int i = 0; i < snapshot.size(); i++) {
+                String uri = snapshot.get(i);
+                String title = metadataFor(uri).optString("title", "");
+                if (title == null || title.trim().isEmpty()) title = musicDisplayName(uri);
+                labels[i] = title + "  •  Restaurar ou excluir";
+            }
+            new AlertDialog.Builder(this).setTitle("Lixeira do MEDIABOX")
+                .setItems(labels, (dialog, index) -> {
+                    if (index >= 0 && index < snapshot.size()) showTrashItemActions(snapshot.get(index));
+                }).setNegativeButton("Fechar", null).show();
+        } catch (RuntimeException error) {
+            setMusicStatus("Não foi possível abrir a lixeira. Tente novamente.");
         }
-        musicTrashUris.remove(index);
-        favoriteMusicUris.remove(uri);
-        trackLyrics.remove(uri);
-        for (ArrayList<String> tracks : musicPlaylists.values()) tracks.remove(uri);
-        persistMusicPlaylist();
-        setMusicStatus("Arquivo excluído permanentemente.");
+    }
+
+    private void showTrashItemActions(String uri) {
+        if (uri == null || !musicTrashUris.contains(uri)) return;
+        try {
+            new AlertDialog.Builder(this)
+                .setTitle("Item da lixeira")
+                .setItems(new String[]{"Restaurar para a biblioteca", "Excluir permanentemente"}, (dialog, choice) -> {
+                    if (!musicTrashUris.contains(uri)) return;
+                    if (choice == 0) restoreTrashItem(uri);
+                    else confirmPermanentDelete(uri);
+                }).show();
+        } catch (RuntimeException error) {
+            setMusicStatus("Não foi possível abrir as ações deste item.");
+        }
+    }
+
+    private void restoreTrashItem(String uri) {
+        int index = musicTrashUris.indexOf(uri);
+        if (index < 0) return;
+        try {
+            File source = fileFromMusicUri(uri);
+            File library = new File(getFilesDir(), "music-library");
+            File destination = source == null ? null : uniqueMusicDestination(library, source.getName());
+            if (!moveFileSafely(source, destination)) {
+                setMusicStatus("Não foi possível restaurar o arquivo. Ele continua na lixeira.");
+                return;
+            }
+            String newUri = Uri.fromFile(destination).toString();
+            musicTrashUris.remove(uri);
+            musicUris.add(newUri);
+            for (ArrayList<String> tracks : musicPlaylists.values()) {
+                for (int i = 0; i < tracks.size(); i++) if (uri.equals(tracks.get(i))) tracks.set(i, newUri);
+            }
+            if (favoriteMusicUris.remove(uri)) favoriteMusicUris.add(newUri);
+            String savedLyrics = trackLyrics.remove(uri);
+            if (savedLyrics != null) trackLyrics.put(newUri, savedLyrics);
+            JSONObject metadata = musicMetadata.remove(uri);
+            if (metadata != null) musicMetadata.put(newUri, metadata);
+            persistMusicPlaylist();
+            renderMusicPlaylist();
+            setMusicStatus("Música restaurada para a biblioteca.");
+        } catch (RuntimeException error) {
+            setMusicStatus("Não foi possível restaurar esse item. Ele continua na lixeira.");
+        }
+    }
+
+    private void confirmPermanentDelete(String uri) {
+        if (uri == null || !musicTrashUris.contains(uri)) return;
+        try {
+            new AlertDialog.Builder(this)
+                .setTitle("Excluir permanentemente?")
+                .setMessage("O arquivo será apagado do armazenamento privado do MEDIABOX e não poderá ser restaurado.")
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Excluir", (dialog, which) -> deleteTrashItem(uri)).show();
+        } catch (RuntimeException error) {
+            setMusicStatus("Não foi possível confirmar a exclusão.");
+        }
+    }
+
+    private void deleteTrashItem(String uri) {
+        if (uri == null || !musicTrashUris.contains(uri)) return;
+        try {
+            File file = fileFromMusicUri(uri);
+            if (file == null || !file.isFile() || !file.delete()) {
+                setMusicStatus("Não foi possível excluir o arquivo. Ele permanece na lixeira.");
+                return;
+            }
+            JSONObject metadata = musicMetadata.remove(uri);
+            if (metadata != null) {
+                String coverPath = metadata.optString("coverPath", "");
+                if (!coverPath.isEmpty()) {
+                    File cover = new File(coverPath);
+                    if (cover.isFile()) cover.delete();
+                }
+            }
+            musicTrashUris.remove(uri);
+            favoriteMusicUris.remove(uri);
+            trackLyrics.remove(uri);
+            for (ArrayList<String> tracks : musicPlaylists.values()) tracks.remove(uri);
+            persistMusicPlaylist();
+            setMusicStatus("Arquivo excluído permanentemente.");
+        } catch (RuntimeException error) {
+            setMusicStatus("Ocorreu um erro ao excluir. O item foi mantido na lixeira sempre que possível.");
+        }
     }
 
     private void showPlaylistsDialog() {
