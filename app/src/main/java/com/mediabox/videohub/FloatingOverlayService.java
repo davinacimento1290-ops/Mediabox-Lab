@@ -16,6 +16,8 @@ import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.media.MediaMetadataRetriever;
 import android.provider.OpenableColumns;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -85,6 +87,8 @@ public class FloatingOverlayService extends Service {
     private LinearLayout playerModuleScreen;
     private LinearLayout playlistContainer;
     private TextView musicStatus;
+    private EditText musicSearchInput;
+    private String musicSearchQuery = "";
     private Button musicPlayButton;
     private MediaPlayer musicPlayer;
     private final ArrayList<String> musicUris = new ArrayList<>();
@@ -415,6 +419,24 @@ public class FloatingOverlayService extends Service {
         previousMusicButton.setOnClickListener(v -> playPreviousMusic());
         nextMusicButton.setOnClickListener(v -> playNextMusic());
         musicPlayButton.setOnClickListener(v -> toggleMusicPlayback());
+
+        musicSearchInput = new EditText(this);
+        musicSearchInput.setSingleLine(true);
+        musicSearchInput.setTextSize(12);
+        musicSearchInput.setHint("Pesquisar por música, artista ou álbum");
+        musicSearchInput.setTextColor(Color.WHITE);
+        musicSearchInput.setHintTextColor(Color.rgb(125, 145, 170));
+        musicSearchInput.setPadding(dp(12), 0, dp(12), 0);
+        musicSearchInput.setBackground(background(Color.rgb(14, 27, 45), Color.rgb(37, 57, 82), 10));
+        playerLibraryScreen.addView(musicSearchInput, new LinearLayout.LayoutParams(-1, dp(42)));
+        musicSearchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                musicSearchQuery = value == null ? "" : value.toString().trim().toLowerCase(java.util.Locale.ROOT);
+                renderMusicPlaylist();
+            }
+            @Override public void afterTextChanged(Editable value) { }
+        });
 
         musicStatus = text("Nenhuma música selecionada.", 11, Color.rgb(145, 166, 194), false);
         LinearLayout.LayoutParams musicStatusParams = new LinearLayout.LayoutParams(-1, dp(38));
@@ -789,10 +811,15 @@ public class FloatingOverlayService extends Service {
             playlistContainer.addView(empty);
             return;
         }
+        int visibleTracks = 0;
         for (int i = 0; i < musicUris.size(); i++) {
             final int index = i;
             String uri = musicUris.get(i);
             JSONObject metadata = metadataFor(uri);
+            String searchable = (trackTitle(uri) + " " + metadata.optString("artist", "") + " "
+                + metadata.optString("album", "") + " " + musicDisplayName(uri)).toLowerCase(java.util.Locale.ROOT);
+            if (!musicSearchQuery.isEmpty() && !searchable.contains(musicSearchQuery)) continue;
+            visibleTracks++;
             String artist = metadata.optString("artist", "");
             String duration = formatTrackDuration(metadata.optString("duration", ""));
             String subtitle = artist.isEmpty() ? duration : artist + (duration.isEmpty() ? "" : "  •  " + duration);
@@ -811,6 +838,13 @@ public class FloatingOverlayService extends Service {
                 showEditMusicMetadata(index);
                 return true;
             });
+        }
+        if (visibleTracks == 0) {
+            TextView empty = text(musicSearchQuery.isEmpty()
+                ? "Sua biblioteca está vazia. Adicione uma música para começar."
+                : "Nenhum resultado para essa pesquisa.", 11, Color.rgb(145, 166, 194), false);
+            empty.setPadding(dp(8), dp(14), dp(8), dp(14));
+            playlistContainer.addView(empty);
         }
     }
 
@@ -1115,7 +1149,7 @@ public class FloatingOverlayService extends Service {
         linkInput = null; statusText = null; titleText = null;
         progressBar = null; previewButton = null; downloadButton = null;
         playerContent = null; playerHome = null; playerLibraryScreen = null; playerModuleScreen = null;
-        playlistContainer = null; musicStatus = null; musicPlayButton = null;
+        playlistContainer = null; musicStatus = null; musicPlayButton = null; musicSearchInput = null;
     }
 
     @Override public void onDestroy() {
