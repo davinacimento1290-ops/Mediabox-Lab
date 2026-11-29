@@ -1504,7 +1504,7 @@ public class FloatingOverlayService extends Service {
             String artist = metadata.optString("artist", "");
             String duration = formatTrackDuration(metadata.optString("duration", ""));
             String subtitle = artist.isEmpty() ? duration : artist + (duration.isEmpty() ? "" : "  •  " + duration);
-            String label = (i == currentMusicIndex ? "♫  " : "♪  ") + trackTitle(uri);
+            String label = (index == currentMusicIndex ? "♫  " : "♪  ") + trackTitle(uri);
             if (!subtitle.isEmpty()) label += "\n" + subtitle;
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.HORIZONTAL);
@@ -1527,7 +1527,7 @@ public class FloatingOverlayService extends Service {
                 cover.setBackgroundColor(Color.rgb(24, 43, 66));
             }
             item.addView(cover, coverParams);
-            TextView itemText = text(label, 12, i == currentMusicIndex ? Color.rgb(103, 232, 249) : Color.WHITE, i == currentMusicIndex);
+            TextView itemText = text(label, 12, index == currentMusicIndex ? Color.rgb(103, 232, 249) : Color.WHITE, index == currentMusicIndex);
             itemText.setGravity(Gravity.CENTER_VERTICAL);
             itemText.setMaxLines(2);
             item.addView(itemText, new LinearLayout.LayoutParams(0, -1, 1));
