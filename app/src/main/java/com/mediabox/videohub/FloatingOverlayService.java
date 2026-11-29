@@ -2648,6 +2648,78 @@ public class FloatingOverlayService extends Service {
         }
     }
 
+    private long calculateMusicStorageBytes() {
+        LinkedHashSet<String> paths = new LinkedHashSet<>();
+        ArrayList<String> storedUris = new ArrayList<>(musicUris);
+        storedUris.addAll(musicTrashUris);
+        for (String uri : storedUris) {
+            File file = fileFromMusicUri(uri);
+            if (file != null && file.isFile()) paths.add(file.getAbsolutePath());
+        }
+        for (JSONObject metadata : musicMetadata.values()) {
+            String coverPath = metadata.optString("coverPath", "");
+            if (!coverPath.isEmpty()) {
+                File cover = new File(coverPath);
+                if (cover.isFile()) paths.add(cover.getAbsolutePath());
+            }
+        }
+        long total = 0L;
+        for (String path : paths) {
+            File file = new File(path);
+            if (file.isFile()) total += Math.max(0L, file.length());
+        }
+        return total;
+    }
+
+    private String formatStorageSize(long bytes) {
+        if (bytes < 1024L) return bytes + " B";
+        if (bytes < 1024L * 1024L) return String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0);
+        if (bytes < 1024L * 1024L * 1024L) return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+        return String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
+    }
+
+    private int reconcileMusicLibrary() {
+        String currentUri = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
+            ? musicUris.get(currentMusicIndex) : null;
+        ArrayList<String> validTracks = new ArrayList<>();
+        ArrayList<String> validTrash = new ArrayList<>();
+        int missing = 0;
+        for (String uri : musicUris) {
+            File file = fileFromMusicUri(uri);
+            if (file != null && file.isFile() && file.canRead()) validTracks.add(uri);
+            else missing++;
+        }
+        for (String uri : musicTrashUris) {
+            File file = fileFromMusicUri(uri);
+            if (file != null && file.isFile()) validTrash.add(uri);
+        }
+        musicUris.clear();
+        musicUris.addAll(validTracks);
+        musicTrashUris.clear();
+        musicTrashUris.addAll(validTrash);
+        favoriteMusicUris.retainAll(validTracks);
+        for (ArrayList<String> tracks : musicPlaylists.values()) {
+            for (String uri : new ArrayList<>(tracks)) if (!validTracks.contains(uri)) tracks.remove(uri);
+        }
+        trackLyrics.keySet().retainAll(validTracks);
+        LinkedHashSet<String> validMetadata = new LinkedHashSet<>(validTracks);
+        validMetadata.addAll(validTrash);
+        musicMetadata.keySet().retainAll(validMetadata);
+        for (int i = playbackHistory.size() - 1; i >= 0; i--) {
+            if (!validTracks.contains(playbackHistory.get(i).optString("uri", ""))) playbackHistory.remove(i);
+        }
+        for (String uri : new ArrayList<>(playbackQueue)) if (!validTracks.contains(uri)) playbackQueue.remove(uri);
+        currentMusicIndex = currentUri == null ? -1 : musicUris.indexOf(currentUri);
+        if (currentUri != null && currentMusicIndex < 0) {
+            stopMusicPlayerOnly();
+            setMusicStatus("A faixa atual não está mais disponível na biblioteca.");
+        }
+        persistMusicPlaylist();
+        renderMusicPlaylist();
+        updateForegroundMusicNotification();
+        return missing;
+    }
+
     private void buildPlayerSettingsModule() {
         addModuleBackButton();
         playerModuleScreen.addView(text("CONFIGURAÇÕES DO REPRODUTOR", 14,
@@ -2661,6 +2733,18 @@ public class FloatingOverlayService extends Service {
         playerModuleScreen.addView(resume, new LinearLayout.LayoutParams(-1, dp(52)));
         resume.setOnCheckedChangeListener((button, checked) ->
             prefs.edit().putBoolean("resume_last_track", checked).apply());
+        TextView storageInfo = text("Armazenamento da biblioteca: " + formatStorageSize(calculateMusicStorageBytes()),
+            11, Color.rgb(190, 205, 225), false);
+        storageInfo.setPadding(dp(8), dp(8), dp(8), dp(8));
+        playerModuleScreen.addView(storageInfo, new LinearLayout.LayoutParams(-1, dp(38)));
+        Button verifyLibrary = button("Verificar e corrigir biblioteca");
+        playerModuleScreen.addView(verifyLibrary, new LinearLayout.LayoutParams(-1, dp(42)));
+        verifyLibrary.setOnClickListener(v -> {
+            int missing = reconcileMusicLibrary();
+            storageInfo.setText("Armazenamento da biblioteca: " + formatStorageSize(calculateMusicStorageBytes()));
+            setMusicStatus(missing == 0 ? "Biblioteca verificada: nenhum arquivo ausente."
+                : "Verificação concluída: " + missing + " referência(s) ausente(s) removida(s). Os arquivos restantes não foram apagados.");
+        });
         CheckBox keepPosition = new CheckBox(this);
         keepPosition.setText("Salvar posição da reprodução automaticamente");
         keepPosition.setTextColor(Color.WHITE);
@@ -3043,6 +3127,8 @@ public class FloatingOverlayService extends Service {
     }
 
     @Override public void onDestroy() {
+        downloadRunning = false;
+        handler.removeCallbacks(pollStatus);
         closePanel();
         if (bubble != null) {
             try { windowManager.removeView(bubble); } catch (Exception ignored) { }
