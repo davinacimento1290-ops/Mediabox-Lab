@@ -323,6 +323,12 @@ public class FloatingOverlayService extends Service {
             .setContentTitle("MEDIABOX Downloader")
             .setContentText("Downloader flutuante ativo.")
             .setOngoing(true)
+            .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_previous,
+                "Anterior", musicServiceAction(ACTION_PREVIOUS_TRACK, 4105)).build())
+            .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_play,
+                "Reproduzir", musicServiceAction(ACTION_TOGGLE_PLAYBACK, 4106)).build())
+            .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_next,
+                "Próxima", musicServiceAction(ACTION_NEXT_TRACK, 4107)).build())
             .addAction(new Notification.Action.Builder(
                 android.R.drawable.ic_menu_close_clear_cancel, "Desativar", stopPending
             ).build());
