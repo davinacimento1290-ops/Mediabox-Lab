@@ -556,7 +556,10 @@ public class FloatingOverlayService extends Service {
                 File temporary = null;
                 try {
                     String originalName = musicDisplayName(raw);
-                    String safeName = originalName.replaceAll("[\\\\/:*?\\"<>|]", "_").trim();
+                    String safeName = originalName.replace('/', '_').replace('\\', '_')
+                        .replace(':', '_').replace('*', '_').replace('?', '_')
+                        .replace('"', '_').replace('<', '_').replace('>', '_')
+                        .replace('|', '_').trim();
                     if (safeName.isEmpty() || ".".equals(safeName) || "..".equals(safeName)) {
                         safeName = "audio_" + System.currentTimeMillis();
                     }
