@@ -94,6 +94,7 @@ public class FloatingOverlayService extends Service {
     private Button musicPlayButton;
     private MediaPlayer musicPlayer;
     private final ArrayList<String> musicUris = new ArrayList<>();
+    private final ArrayList<String> musicTrashUris = new ArrayList<>();
     private final HashMap<String, JSONObject> musicMetadata = new HashMap<>();
     private int currentMusicIndex = -1;
 
@@ -396,11 +397,19 @@ public class FloatingOverlayService extends Service {
         libraryHeadingParams.topMargin = dp(6);
         playerLibraryScreen.addView(libraryHeading, libraryHeadingParams);
 
-        Button addMusicButton = button("+  ADICIONAR MÚSICA");
-        LinearLayout.LayoutParams addMusicParams = new LinearLayout.LayoutParams(-1, dp(46));
-        addMusicParams.topMargin = dp(6);
-        playerLibraryScreen.addView(addMusicButton, addMusicParams);
+        LinearLayout libraryActions = new LinearLayout(this);
+        libraryActions.setOrientation(LinearLayout.HORIZONTAL);
+        Button addMusicButton = button("+  ADICIONAR");
+        Button trashButton = button("▤  LIXEIRA");
+        LinearLayout.LayoutParams libraryActionParams = new LinearLayout.LayoutParams(0, dp(44), 1);
+        libraryActionParams.setMargins(dp(2), dp(6), dp(3), dp(2));
+        libraryActions.addView(addMusicButton, libraryActionParams);
+        LinearLayout.LayoutParams trashActionParams = new LinearLayout.LayoutParams(0, dp(44), 1);
+        trashActionParams.setMargins(dp(3), dp(6), dp(2), dp(2));
+        libraryActions.addView(trashButton, trashActionParams);
+        playerLibraryScreen.addView(libraryActions);
         addMusicButton.setOnClickListener(v -> abrirSeletorDeMusicas());
+        trashButton.setOnClickListener(v -> showMusicTrash());
 
         LinearLayout musicControls = new LinearLayout(this);
         musicControls.setGravity(Gravity.CENTER);
@@ -663,8 +672,19 @@ public class FloatingOverlayService extends Service {
 
     private void loadMusicPlaylist() {
         musicUris.clear();
+        musicTrashUris.clear();
         musicMetadata.clear();
         SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
+        try {
+            JSONArray savedTrash = new JSONArray(prefs.getString("trash", "[]"));
+            for (int i = 0; i < savedTrash.length(); i++) {
+                String uri = savedTrash.optString(i, "");
+                if (uri.startsWith("file://")) {
+                    File stored = new File(Uri.parse(uri).getPath());
+                    if (stored.isFile()) musicTrashUris.add(uri);
+                }
+            }
+        } catch (Exception ignored) { }
         try {
             JSONObject savedMetadata = new JSONObject(prefs.getString("metadata", "{}"));
             java.util.Iterator<String> keys = savedMetadata.keys();
@@ -701,8 +721,11 @@ public class FloatingOverlayService extends Service {
                 try { metadata.put(uri, item); } catch (Exception ignored) { }
             }
         }
+        JSONArray trash = new JSONArray();
+        for (String uri : musicTrashUris) trash.put(uri);
         getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
             .putString("playlist", saved.toString())
+            .putString("trash", trash.toString())
             .putString("metadata", metadata.toString()).apply();
     }
 
@@ -871,7 +894,7 @@ public class FloatingOverlayService extends Service {
             playlistContainer.addView(item, itemParams);
             item.setOnClickListener(v -> playMusic(index));
             item.setOnLongClickListener(v -> {
-                showEditMusicMetadata(index);
+                showTrackOptions(index);
                 return true;
             });
         }
@@ -882,6 +905,134 @@ public class FloatingOverlayService extends Service {
             empty.setPadding(dp(8), dp(14), dp(8), dp(14));
             playlistContainer.addView(empty);
         }
+    }
+
+    private void showTrackOptions(int index) {
+        if (index < 0 || index >= musicUris.size()) return;
+        new AlertDialog.Builder(this)
+            .setTitle(trackTitle(musicUris.get(index)))
+            .setItems(new String[]{"Editar informações", "Mover para a lixeira"}, (dialog, choice) -> {
+                if (choice == 0) showEditMusicMetadata(index);
+                else moveTrackToTrash(index);
+            }).show();
+    }
+
+    private File fileFromMusicUri(String uri) {
+        try { return new File(Uri.parse(uri).getPath()); }
+        catch (Exception ignored) { return null; }
+    }
+
+    private boolean moveFileSafely(File source, File destination) {
+        if (source == null || !source.isFile()) return false;
+        File parent = destination.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) return false;
+        if (destination.exists()) return false;
+        return source.renameTo(destination);
+    }
+
+    private void moveTrackToTrash(int index) {
+        if (index < 0 || index >= musicUris.size()) return;
+        String oldUri = musicUris.get(index);
+        File source = fileFromMusicUri(oldUri);
+        if (source == null) {
+            setMusicStatus("Arquivo da biblioteca não encontrado.");
+            return;
+        }
+        File trashDirectory = new File(getFilesDir(), "music-trash");
+        File destination = new File(trashDirectory, source.getName());
+        if (!moveFileSafely(source, destination)) {
+            setMusicStatus("Não foi possível mover a música para a lixeira.");
+            return;
+        }
+        if (currentMusicIndex == index) stopMusicPlayerOnly();
+        String newUri = Uri.fromFile(destination).toString();
+        musicUris.remove(index);
+        musicTrashUris.add(newUri);
+        JSONObject metadata = musicMetadata.remove(oldUri);
+        if (metadata != null) musicMetadata.put(newUri, metadata);
+        if (currentMusicIndex > index) currentMusicIndex--;
+        else if (currentMusicIndex == index) currentMusicIndex = -1;
+        persistMusicPlaylist();
+        renderMusicPlaylist();
+        updateMusicControls("Música movida para a lixeira. Você pode restaurá-la depois.");
+    }
+
+    private void showMusicTrash() {
+        if (musicTrashUris.isEmpty()) {
+            new AlertDialog.Builder(this).setTitle("Lixeira").setMessage("A lixeira está vazia.")
+                .setPositiveButton("Fechar", null).show();
+            return;
+        }
+        String[] labels = new String[musicTrashUris.size()];
+        for (int i = 0; i < musicTrashUris.size(); i++) {
+            String uri = musicTrashUris.get(i);
+            JSONObject metadata = metadataFor(uri);
+            String title = metadata.optString("title", "");
+            if (title.isEmpty()) title = musicDisplayName(uri);
+            labels[i] = title + "  •  Restaurar ou excluir";
+        }
+        new AlertDialog.Builder(this).setTitle("Lixeira do MEDIABOX")
+            .setItems(labels, (dialog, index) -> showTrashItemActions(index)).setNegativeButton("Fechar", null).show();
+    }
+
+    private void showTrashItemActions(int index) {
+        if (index < 0 || index >= musicTrashUris.size()) return;
+        new AlertDialog.Builder(this)
+            .setTitle("Item da lixeira")
+            .setItems(new String[]{"Restaurar para a biblioteca", "Excluir permanentemente"}, (dialog, choice) -> {
+                if (choice == 0) restoreTrashItem(index);
+                else confirmPermanentDelete(index);
+            }).show();
+    }
+
+    private void restoreTrashItem(int index) {
+        if (index < 0 || index >= musicTrashUris.size()) return;
+        String oldUri = musicTrashUris.get(index);
+        File source = fileFromMusicUri(oldUri);
+        File library = new File(getFilesDir(), "music-library");
+        File destination = new File(library, source == null ? "" : source.getName());
+        if (!moveFileSafely(source, destination)) {
+            setMusicStatus("Não foi possível restaurar o arquivo.");
+            return;
+        }
+        String newUri = Uri.fromFile(destination).toString();
+        musicTrashUris.remove(index);
+        musicUris.add(newUri);
+        JSONObject metadata = musicMetadata.remove(oldUri);
+        if (metadata != null) musicMetadata.put(newUri, metadata);
+        persistMusicPlaylist();
+        renderMusicPlaylist();
+        setMusicStatus("Música restaurada para a biblioteca.");
+    }
+
+    private void confirmPermanentDelete(int index) {
+        if (index < 0 || index >= musicTrashUris.size()) return;
+        new AlertDialog.Builder(this)
+            .setTitle("Excluir permanentemente?")
+            .setMessage("O arquivo será apagado do armazenamento privado do MEDIABOX e não poderá ser restaurado.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Excluir", (dialog, which) -> deleteTrashItem(index)).show();
+    }
+
+    private void deleteTrashItem(int index) {
+        if (index < 0 || index >= musicTrashUris.size()) return;
+        String uri = musicTrashUris.get(index);
+        File file = fileFromMusicUri(uri);
+        if (file != null && file.exists() && !file.delete()) {
+            setMusicStatus("Não foi possível excluir o arquivo.");
+            return;
+        }
+        JSONObject metadata = musicMetadata.remove(uri);
+        if (metadata != null) {
+            String coverPath = metadata.optString("coverPath", "");
+            if (!coverPath.isEmpty()) {
+                File cover = new File(coverPath);
+                if (cover.isFile()) cover.delete();
+            }
+        }
+        musicTrashUris.remove(index);
+        persistMusicPlaylist();
+        setMusicStatus("Arquivo excluído permanentemente.");
     }
 
     private void setMusicStatus(String message) {
