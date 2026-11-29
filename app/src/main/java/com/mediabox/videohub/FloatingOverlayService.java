@@ -750,7 +750,7 @@ public class FloatingOverlayService extends Service {
         LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(-1, dp(42));
         headingParams.topMargin = dp(12);
         playerModuleScreen.addView(heading, headingParams);
-        TextView status = text("Este módulo está planejado para o MEDIABOX. Ele será ativado quando sua função real estiver implementada e testada.", 
+        TextView status = text("Módulo não reconhecido. Volte à central e selecione uma função disponível.",
             12, Color.rgb(190, 205, 225), false);
         status.setPadding(dp(10), dp(12), dp(10), dp(12));
         status.setBackground(background(Color.rgb(14, 27, 45), Color.rgb(37, 57, 82), 12));
