@@ -32,11 +32,7 @@ CARD = r"""
  <div class="ai-row"><button type="button" class="primary" id="ai-add-api">＋ Adicionar API</button><button type="button" class="secondary" id="ai-refresh-apis">↻ Atualizar APIs</button></div>
  <div id="ai-api-list" class="results"><div class="small">Carregando APIs locais...</div></div>
 </div>
-<div class="field"><label for="ai-api-select">API PARA GERAR IMAGEM</label><select id="ai-api-select"><option value="">Nenhuma API cadastrada</option></select></div>
-<div class="grid">
- <div class="field"><label for="ai-model">MODELO</label><input id="ai-model" maxlength="160" placeholder="Identificador exato do modelo"></div>
- <div class="field"><label for="ai-ratio">PROPORÇÃO</label><select id="ai-ratio"><option value="1:1">Quadrada · 1:1</option><option value="16:9">Paisagem · 16:9</option><option value="9:16">Retrato · 9:16</option><option value="4:3">Paisagem · 4:3</option><option value="3:2">Paisagem · 3:2</option></select></div>
-</div>
+<select id="ai-api-select" hidden><option value="">Nenhuma API cadastrada</option></select>
 <div class="field"><label for="ai-prompt">DESCREVA A IMAGEM</label><textarea id="ai-prompt" maxlength="4000" placeholder="Descreva o tema, cenário, composição, iluminação e estilo visual..."></textarea></div>
 <div class="field"><label for="ai-reference">IMAGEM DE REFERÊNCIA · OPCIONAL</label><input id="ai-reference" type="file" accept="image/png,image/jpeg,image/webp"><p class="small">A compatibilidade depende do modelo. A imagem é enviada diretamente à API selecionada.</p></div>
 <button type="button" class="primary" id="ai-generate">✦ Gerar imagem</button>
