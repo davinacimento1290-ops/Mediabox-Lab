@@ -1440,7 +1440,7 @@ public class FloatingOverlayService extends Service {
         editor.setMinLines(5);
         editor.setMaxLines(9);
         editor.setHint("[00:12.00] Primeira linha\n[00:17.50] Segunda linha\nOu letras sem marcação de tempo");
-        editor.setText(currentLyricsUri == null ? "" : trackLyrics.getOrDefault(currentLyricsUri, ""));
+        editor.setText(currentLyricsUri == null || !trackLyrics.containsKey(currentLyricsUri) ? "" : trackLyrics.get(currentLyricsUri));
         playerModuleScreen.addView(editor, new LinearLayout.LayoutParams(-1, dp(150)));
         Button save = button("SALVAR LETRA");
         playerModuleScreen.addView(save, new LinearLayout.LayoutParams(-1, dp(42)));
@@ -1503,7 +1503,7 @@ public class FloatingOverlayService extends Service {
             int start = styled.length();
             String visible = lines[i].replaceFirst("^\\s*\\[\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?\\]\\s*", "");
             styled.append(visible);
-            if (i < lines.length - 1) styled.append("\\n");
+            if (i < lines.length - 1) styled.append('\n');
             if (i == activeLine) {
                 styled.setSpan(new ForegroundColorSpan(Color.rgb(103, 232, 249)), start, styled.length(), 0);
                 styled.setSpan(new StyleSpan(Typeface.BOLD), start, styled.length(), 0);
