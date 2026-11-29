@@ -1116,7 +1116,7 @@ public class FloatingOverlayService extends Service {
                 | ((long) (data[cursor + 2] & 0xff) << 8) | (data[cursor + 3] & 0xff);
             cursor += 4;
             if (line.isEmpty()) continue;
-            long millis = timestampFormat == 2 ? timestamp : timestamp * 1000L;
+            long millis = timestampFormat == 2 ? timestamp : (timestamp * 1000L) / 75L;
             long minutes = millis / 60000L;
             long seconds = (millis / 1000L) % 60L;
             long centiseconds = (millis % 1000L) / 10L;
@@ -1419,6 +1419,8 @@ public class FloatingOverlayService extends Service {
         favoriteMusicUris.remove(oldUri);
         for (ArrayList<String> tracks : musicPlaylists.values()) tracks.remove(oldUri);
         playbackQueue.remove(oldUri);
+        String savedLyrics = trackLyrics.remove(oldUri);
+        if (savedLyrics != null) trackLyrics.put(newUri, savedLyrics);
         JSONObject metadata = musicMetadata.remove(oldUri);
         if (metadata != null) musicMetadata.put(newUri, metadata);
         if (currentMusicIndex > index) currentMusicIndex--;
@@ -1473,6 +1475,8 @@ public class FloatingOverlayService extends Service {
             for (int i = 0; i < tracks.size(); i++) if (tracks.get(i).equals(oldUri)) tracks.set(i, newUri);
         }
         if (favoriteMusicUris.remove(oldUri)) favoriteMusicUris.add(newUri);
+        String savedLyrics = trackLyrics.remove(oldUri);
+        if (savedLyrics != null) trackLyrics.put(newUri, savedLyrics);
         JSONObject metadata = musicMetadata.remove(oldUri);
         if (metadata != null) musicMetadata.put(newUri, metadata);
         persistMusicPlaylist();
@@ -1507,6 +1511,7 @@ public class FloatingOverlayService extends Service {
         }
         musicTrashUris.remove(index);
         favoriteMusicUris.remove(uri);
+        trackLyrics.remove(uri);
         for (ArrayList<String> tracks : musicPlaylists.values()) tracks.remove(uri);
         persistMusicPlaylist();
         setMusicStatus("Arquivo excluído permanentemente.");
