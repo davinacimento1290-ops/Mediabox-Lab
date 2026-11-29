@@ -2024,9 +2024,21 @@ public class FloatingOverlayService extends Service {
             SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
             String saved = prefs.getString("equalizer_levels", "{}");
             JSONObject levels = new JSONObject(saved);
-            for (short band = 0; band < musicEqualizer.getNumberOfBands(); band++) {
+            short[] range = musicEqualizer.getBandLevelRange();
+            short count = musicEqualizer.getNumberOfBands();
+            for (short band = 0; band < count; band++) {
                 String key = String.valueOf(band);
-                if (levels.has(key)) musicEqualizer.setBandLevel(band, (short) levels.optInt(key));
+                if (levels.has(key)) {
+                    int requested = levels.optInt(key, 0);
+                    short safeLevel = (short) Math.max(range[0], Math.min(range[1], requested));
+                    musicEqualizer.setBandLevel(band, safeLevel);
+                }
+            }
+            // Se o usuário escolheu um perfil sem uma sessão de áudio ativa,
+            // aplica o perfil automaticamente quando a próxima faixa iniciar.
+            if (levels.length() == 0) {
+                String preset = prefs.getString("equalizer_preset", "Flat");
+                if (!"Flat".equals(preset)) applyEqualizerPreset(preset);
             }
         } catch (Exception e) {
             if (musicEqualizer != null) {
@@ -2048,12 +2060,27 @@ public class FloatingOverlayService extends Service {
     }
 
     private void applyEqualizerPreset(String preset) {
-        if (musicEqualizer == null) return;
+        if (preset == null || !("Flat".equals(preset) || "Graves".equals(preset)
+                || "Vocal".equals(preset) || "Agudos".equals(preset) || "Clássico".equals(preset))) {
+            setMusicStatus("Perfil de equalização inválido.");
+            return;
+        }
+        SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
+        if (musicEqualizer == null) {
+            prefs.edit().putString("equalizer_preset", preset)
+                .putString("equalizer_levels", "{}").apply();
+            setMusicStatus("Perfil " + preset + " salvo. Será aplicado quando uma música iniciar.");
+            return;
+        }
         try {
             short[] range = musicEqualizer.getBandLevelRange();
+            short bandCount = musicEqualizer.getNumberOfBands();
+            if (range == null || range.length < 2 || bandCount <= 0 || range[1] < range[0]) {
+                throw new IllegalStateException("Equalizador incompatível com este dispositivo.");
+            }
             JSONObject saved = new JSONObject();
-            for (short band = 0; band < musicEqualizer.getNumberOfBands(); band++) {
-                int hz = musicEqualizer.getCenterFreq(band) / 1000;
+            for (short band = 0; band < bandCount; band++) {
+                int hz = Math.max(0, musicEqualizer.getCenterFreq(band) / 1000);
                 float db = 0f;
                 if ("Graves".equals(preset)) {
                     db = hz <= 250 ? 5f : hz <= 1000 ? 2.5f : hz >= 8000 ? 1f : 0f;
@@ -2069,13 +2096,14 @@ public class FloatingOverlayService extends Service {
                 musicEqualizer.setBandLevel(band, level);
                 saved.put(String.valueOf(band), level);
             }
-            getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
-                .putString("equalizer_levels", saved.toString())
+            prefs.edit().putString("equalizer_levels", saved.toString())
                 .putString("equalizer_preset", preset).apply();
             setMusicStatus("Equalização aplicada: " + preset + ".");
-            buildEqualizerModule();
+            if (playerModuleScreen != null && playerModuleScreen.getVisibility() == View.VISIBLE) {
+                buildEqualizerModule();
+            }
         } catch (Exception error) {
-            setMusicStatus("Não foi possível aplicar o perfil de equalização.");
+            setMusicStatus("O dispositivo não conseguiu aplicar esse perfil. Tente outro perfil.");
         }
     }
 
@@ -2093,8 +2121,20 @@ public class FloatingOverlayService extends Service {
             playerModuleScreen.addView(unavailable);
             return;
         }
-        short[] range = musicEqualizer.getBandLevelRange();
-        short bandCount = musicEqualizer.getNumberOfBands();
+        final short[] range;
+        final short bandCount;
+        try {
+            range = musicEqualizer.getBandLevelRange();
+            bandCount = musicEqualizer.getNumberOfBands();
+            if (range == null || range.length < 2 || bandCount <= 0 || range[1] < range[0]) {
+                throw new IllegalStateException("Equalizador sem bandas válidas.");
+            }
+        } catch (Exception unavailable) {
+            TextView error = text("O equalizador deste aparelho não está disponível nesta sessão. Tente iniciar outra música.",
+                12, Color.rgb(190, 205, 225), false);
+            playerModuleScreen.addView(error);
+            return;
+        }
         TextView info = text("Processamento aplicado à sessão de áudio atual • " + bandCount + " bandas disponíveis no dispositivo",
             10, Color.rgb(160, 180, 205), false);
         playerModuleScreen.addView(info);
@@ -2823,19 +2863,43 @@ public class FloatingOverlayService extends Service {
             EditText minutesInput = new EditText(this);
             minutesInput.setSingleLine(true);
             minutesInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+            minutesInput.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(3)
+            });
+            minutesInput.setSelectAllOnFocus(true);
             minutesInput.setHint("Minutos (1 a 720)");
-            new AlertDialog.Builder(this).setTitle("Temporizador personalizado")
-                .setView(minutesInput).setNegativeButton("Cancelar", null)
-                .setPositiveButton("Iniciar", (dialog, which) -> {
-                    try {
-                        int value = Integer.parseInt(minutesInput.getText().toString().trim());
-                        if (value < 1 || value > 720) throw new NumberFormatException();
-                        scheduleSleepTimer(value * 60L * 1000L);
-                        status.setText("Temporizador ativo: " + value + " minutos.");
-                    } catch (Exception error) {
-                        setMusicStatus("Informe um tempo entre 1 e 720 minutos.");
+            AlertDialog timerDialog = new AlertDialog.Builder(this)
+                .setTitle("Temporizador personalizado")
+                .setView(minutesInput)
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Iniciar", null)
+                .create();
+            timerDialog.setOnShowListener(dialog -> {
+                Button start = timerDialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                start.setOnClickListener(buttonView -> {
+                    String raw = minutesInput.getText() == null
+                        ? "" : minutesInput.getText().toString().trim();
+                    if (raw.isEmpty()) {
+                        minutesInput.setError("Digite os minutos.");
+                        return;
                     }
-                }).show();
+                    final int value;
+                    try {
+                        value = Integer.parseInt(raw);
+                    } catch (NumberFormatException invalidNumber) {
+                        minutesInput.setError("Digite um número válido.");
+                        return;
+                    }
+                    if (value < 1 || value > 720) {
+                        minutesInput.setError("Use um valor entre 1 e 720 minutos.");
+                        return;
+                    }
+                    scheduleSleepTimer(value * 60_000L);
+                    if (status != null) status.setText("Temporizador ativo: " + value + " minutos.");
+                    timerDialog.dismiss();
+                });
+            });
+            timerDialog.show();
         });
         Button cancel = button("Cancelar temporizador");
         playerModuleScreen.addView(cancel, new LinearLayout.LayoutParams(-1, dp(44)));
@@ -2884,10 +2948,12 @@ public class FloatingOverlayService extends Service {
     };
 
     private void restoreSleepTimer() {
+        handler.removeCallbacks(sleepTimerTick);
         sleepTimerDeadline = getSharedPreferences("mediabox_music", MODE_PRIVATE)
             .getLong("sleep_timer_deadline", 0L);
-        if (sleepTimerDeadline > System.currentTimeMillis()) handler.post(sleepTimerTick);
-        else if (sleepTimerDeadline != 0L) {
+        if (sleepTimerDeadline > System.currentTimeMillis()) {
+            handler.post(sleepTimerTick);
+        } else if (sleepTimerDeadline != 0L) {
             sleepTimerDeadline = 0L;
             getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
                 .putLong("sleep_timer_deadline", 0L).apply();
