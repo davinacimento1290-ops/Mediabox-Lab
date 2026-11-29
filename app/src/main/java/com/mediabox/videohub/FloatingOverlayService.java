@@ -14,6 +14,7 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.media.MediaMetadataRetriever;
 import android.provider.OpenableColumns;
 import android.content.Intent;
 import android.graphics.Color;
@@ -56,6 +57,7 @@ import java.util.UUID;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -86,6 +88,7 @@ public class FloatingOverlayService extends Service {
     private Button musicPlayButton;
     private MediaPlayer musicPlayer;
     private final ArrayList<String> musicUris = new ArrayList<>();
+    private final HashMap<String, JSONObject> musicMetadata = new HashMap<>();
     private int currentMusicIndex = -1;
 
     private boolean panelOpen;
@@ -595,12 +598,18 @@ public class FloatingOverlayService extends Service {
                     if (!temporary.renameTo(destination)) {
                         throw new java.io.IOException("Não foi possível finalizar a cópia para a biblioteca.");
                     }
+                    temporary = null;
                     String storedUri = Uri.fromFile(destination).toString();
+                    JSONObject metadata = readTrackMetadata(destination);
+                    if ("no".equalsIgnoreCase(metadata.optString("hasAudio"))) {
+                        destination.delete();
+                        throw new java.io.IOException("O MP4 selecionado não contém faixa de áudio.");
+                    }
                     if (!musicUris.contains(storedUri)) {
                         musicUris.add(storedUri);
+                        musicMetadata.put(storedUri, metadata);
                         imported++;
                     }
-                    temporary = null;
                 } catch (Exception e) {
                     failure = e.getMessage() == null ? "Falha ao importar um arquivo." : e.getMessage();
                 } finally {
@@ -624,7 +633,17 @@ public class FloatingOverlayService extends Service {
 
     private void loadMusicPlaylist() {
         musicUris.clear();
+        musicMetadata.clear();
         SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
+        try {
+            JSONObject savedMetadata = new JSONObject(prefs.getString("metadata", "{}"));
+            java.util.Iterator<String> keys = savedMetadata.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                JSONObject value = savedMetadata.optJSONObject(key);
+                if (value != null) musicMetadata.put(key, value);
+            }
+        } catch (Exception ignored) { }
         ArrayList<String> legacyUris = new ArrayList<>();
         try {
             JSONArray saved = new JSONArray(prefs.getString("playlist", "[]"));
@@ -645,8 +664,94 @@ public class FloatingOverlayService extends Service {
     private void persistMusicPlaylist() {
         JSONArray saved = new JSONArray();
         for (String uri : musicUris) saved.put(uri);
+        JSONObject metadata = new JSONObject();
+        for (String uri : musicUris) {
+            JSONObject item = musicMetadata.get(uri);
+            if (item != null) {
+                try { metadata.put(uri, item); } catch (Exception ignored) { }
+            }
+        }
         getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
-            .putString("playlist", saved.toString()).apply();
+            .putString("playlist", saved.toString())
+            .putString("metadata", metadata.toString()).apply();
+    }
+
+    private JSONObject readTrackMetadata(File file) throws Exception {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        JSONObject result = new JSONObject();
+        try {
+            retriever.setDataSource(file.getAbsolutePath());
+            String hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO);
+            result.put("hasAudio", hasAudio == null ? "unknown" : hasAudio);
+            result.put("title", valueOrEmpty(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)));
+            result.put("artist", valueOrEmpty(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)));
+            result.put("album", valueOrEmpty(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)));
+            result.put("duration", valueOrEmpty(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)));
+        } finally {
+            try { retriever.release(); } catch (Exception ignored) { }
+        }
+        return result;
+    }
+
+    private String valueOrEmpty(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private JSONObject metadataFor(String uri) {
+        JSONObject item = musicMetadata.get(uri);
+        return item == null ? new JSONObject() : item;
+    }
+
+    private String trackTitle(String uri) {
+        String title = metadataFor(uri).optString("title", "");
+        return title.isEmpty() ? musicDisplayName(uri) : title;
+    }
+
+    private String formatTrackDuration(String raw) {
+        try {
+            long totalSeconds = Long.parseLong(raw) / 1000L;
+            return String.format(java.util.Locale.getDefault(), "%d:%02d", totalSeconds / 60L, totalSeconds % 60L);
+        } catch (Exception ignored) { return ""; }
+    }
+
+    private void showEditMusicMetadata(int index) {
+        if (index < 0 || index >= musicUris.size()) return;
+        String uri = musicUris.get(index);
+        JSONObject current = metadataFor(uri);
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(dp(20), dp(8), dp(20), dp(4));
+        EditText title = new EditText(this);
+        title.setSingleLine(true);
+        title.setHint("Título");
+        title.setText(trackTitle(uri));
+        EditText artist = new EditText(this);
+        artist.setSingleLine(true);
+        artist.setHint("Artista");
+        artist.setText(current.optString("artist", ""));
+        EditText album = new EditText(this);
+        album.setSingleLine(true);
+        album.setHint("Álbum");
+        album.setText(current.optString("album", ""));
+        fields.addView(title);
+        fields.addView(artist);
+        fields.addView(album);
+        new AlertDialog.Builder(this)
+            .setTitle("Editar informações da música")
+            .setView(fields)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Salvar", (dialog, which) -> {
+                try {
+                    current.put("title", title.getText().toString().trim());
+                    current.put("artist", artist.getText().toString().trim());
+                    current.put("album", album.getText().toString().trim());
+                    musicMetadata.put(uri, current);
+                    persistMusicPlaylist();
+                    renderMusicPlaylist();
+                } catch (Exception ignored) {
+                    setMusicStatus("Não foi possível salvar os metadados.");
+                }
+            }).show();
     }
 
     private String musicDisplayName(String uriString) {
@@ -678,15 +783,26 @@ public class FloatingOverlayService extends Service {
         }
         for (int i = 0; i < musicUris.size(); i++) {
             final int index = i;
-            TextView item = text((i == currentMusicIndex ? "♫  " : "♪  ") + musicDisplayName(musicUris.get(i)),
-                12, i == currentMusicIndex ? Color.rgb(103, 232, 249) : Color.WHITE, i == currentMusicIndex);
+            String uri = musicUris.get(i);
+            JSONObject metadata = metadataFor(uri);
+            String artist = metadata.optString("artist", "");
+            String duration = formatTrackDuration(metadata.optString("duration", ""));
+            String subtitle = artist.isEmpty() ? duration : artist + (duration.isEmpty() ? "" : "  •  " + duration);
+            String label = (i == currentMusicIndex ? "♫  " : "♪  ") + trackTitle(uri);
+            if (!subtitle.isEmpty()) label += "\\n" + subtitle;
+            TextView item = text(label, 12, i == currentMusicIndex ? Color.rgb(103, 232, 249) : Color.WHITE, i == currentMusicIndex);
             item.setGravity(Gravity.CENTER_VERTICAL);
-            item.setPadding(dp(10), 0, dp(8), 0);
+            item.setMaxLines(2);
+            item.setPadding(dp(10), dp(4), dp(8), dp(4));
             item.setBackground(background(Color.rgb(14, 27, 45), Color.rgb(37, 57, 82), 10));
-            LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(-1, dp(44));
+            LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(-1, dp(54));
             itemParams.bottomMargin = dp(6);
             playlistContainer.addView(item, itemParams);
             item.setOnClickListener(v -> playMusic(index));
+            item.setOnLongClickListener(v -> {
+                showEditMusicMetadata(index);
+                return true;
+            });
         }
     }
 
@@ -713,7 +829,7 @@ public class FloatingOverlayService extends Service {
             musicPlayer.setDataSource(this, Uri.parse(musicUris.get(index)));
             musicPlayer.setOnPreparedListener(mp -> {
                 mp.start();
-                updateMusicControls("Tocando: " + musicDisplayName(musicUris.get(currentMusicIndex)));
+                updateMusicControls("Tocando: " + trackTitle(musicUris.get(currentMusicIndex)));
                 updateForegroundMusicNotification();
             });
             musicPlayer.setOnCompletionListener(mp -> playNextMusic());
