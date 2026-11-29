@@ -303,14 +303,6 @@ window.addEventListener('beforeunload',clearLocalPlayers);
 <label>Volume da música <span id="volumeVal">80%</span></label><input id="volume" type="range" min="0" max="150" value="80">
 <p class="small">A trilha adicionada será usada como áudio do vídeo exportado.</p>
 </section>
-<section class="card" style="border:1px solid #70f0e6;background:linear-gradient(135deg,#12283a,#17152f)">
-<h2>✨ Edição automática por comando</h2>
-<p>Envie o vídeo e descreva o resultado. O MEDIABOX ajusta o estilo, texto, formato e procura uma faixa de áudio na sua biblioteca do servidor.</p>
-<label>O que você quer que o editor faça?</label>
-<textarea id="autoCommand" rows="4" maxlength="700" placeholder="Ex.: edição de carro cinematográfica, cortes dinâmicos, vertical 9:16, texto AGUDO MÁGICO e música chamada Energia Total"></textarea>
-<button type="button" id="autoApply">✨ Montar minha edição automaticamente</button>
-<p id="autoStatus" class="status">A edição será aplicada aos controles abaixo. Confira a prévia antes de exportar.</p>
-</section>
 <section class="card">
 <h2>5. Exportar projeto</h2>
 <div class="controls"><label>Qualidade<select id="quality"><option value="720">HD 720p</option><option value="1080">Full HD 1080p</option><option value="480">SD 480p</option></select></label><label>Nome do vídeo<input id="outputName" maxlength="60" value="mediabox_editado"></label></div>
@@ -370,23 +362,6 @@ $('addText').addEventListener('click',()=>{
  div.querySelectorAll('input,select').forEach(el=>el.addEventListener('input',renderTextPreview));
  renderTextPreview();
 });
-let autoCuts=[];
-$('autoApply').addEventListener('click',async()=>{
- const command=$('autoCommand').value.trim(),file=videoFile.files[0];
- if(!file){$('autoStatus').textContent='Escolha seu vídeo primeiro.';return}
- if(!command){$('autoStatus').textContent='Descreva a edição desejada.';return}
- const btn=$('autoApply');btn.disabled=true;$('autoStatus').textContent='A Gemini está analisando o vídeo. Aguarde...';
- try{
-  const fd=new FormData();fd.append('video',file,file.name);fd.append('comando',command);fd.append('duracao',String(video.duration||0));
-  const resp=await fetch('/editor-video/analisar',{method:'POST',body:fd});const data=await resp.json();if(!resp.ok)throw new Error(data.erro||'Falha na análise.');
-  autoCuts=data.cortes||[];if(!autoCuts.length)throw new Error('A IA não encontrou trechos adequados.');
-  const set=(id,v)=>{const el=$(id);if(el){el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}};
-  set('trimStart',autoCuts[0].inicio);set('trimEnd',autoCuts[autoCuts.length-1].fim);
-  if(data.filtro)set('filter',data.filtro);if(data.proporcao)set('ratio',data.proporcao);if(data.velocidade)set('speed',data.velocidade);
-  updatePreview();$('autoStatus').textContent='🟢 A IA selecionou '+autoCuts.length+' momentos. '+(data.resumo||'Confira os trechos e exporte o MP4.')+'\\n'+autoCuts.map((c,i)=>(i+1)+') '+c.inicio+'s até '+c.fim+'s').join('\\n');
- }catch(err){autoCuts=[];$('autoStatus').textContent='❌ DEU RED! '+err.message}
- finally{btn.disabled=false}
-});
 $('exportBtn').addEventListener('click',async()=>{
  const file=videoFile.files[0];if(!file){$('exportStatus').textContent='Escolha um vídeo primeiro.';return}
  const start=+$('trimStart').value,end=+$('trimEnd').value;
@@ -396,7 +371,7 @@ $('exportBtn').addEventListener('click',async()=>{
   const data=new FormData();data.append('video',file,file.name);data.append('inicio',start);data.append('fim',end);
   data.append('filtro',$('filter').value);data.append('brilho',$('brightness').value);data.append('contraste',$('contrast').value);data.append('saturacao',$('saturation').value);data.append('velocidade',$('speed').value);data.append('proporcao',$('ratio').value);data.append('qualidade',$('quality').value);data.append('nome',$('outputName').value);
   const layers=[...tracks.querySelectorAll('.track')].map(t=>({text:t.querySelector('.txt').value,color:t.querySelector('.color').value,size:t.querySelector('.size').value,start:t.querySelector('.from').value,end:t.querySelector('.to').value,pos:t.querySelector('.pos').value})).filter(x=>x.text.trim());
-  data.append('camadas',JSON.stringify(layers));data.append('cortes',JSON.stringify(autoCuts));const audio=$('audioFile').files[0];if(audio)data.append('audio',audio,audio.name);data.append('volume',$('volume').value);
+  data.append('camadas',JSON.stringify(layers));const audio=$('audioFile').files[0];if(audio)data.append('audio',audio,audio.name);data.append('volume',$('volume').value);
   const response=await fetch('/editor-video/exportar',{method:'POST',body:data});const raw=await response.text();let result;
   try{result=JSON.parse(raw)}catch(_){throw new Error('O servidor retornou uma página de erro em vez de JSON. Tente um vídeo menor.')}
   if(!response.ok)throw new Error(result.erro||'Não foi possível iniciar a exportação.');
@@ -450,23 +425,6 @@ $('exportBtn').addEventListener('click',async()=>{
             inicio = max(0.0, float(request.form.get("inicio", "0")))
             fim = float(request.form.get("fim", "0"))
             duracao = fim - inicio
-            cortes_raw = json.loads(request.form.get("cortes", "[]") or "[]")
-            if not isinstance(cortes_raw, list) or len(cortes_raw) > 7:
-                raise ValueError("A montagem automática aceita até 7 trechos.")
-            cortes_ok = []
-            for corte in cortes_raw:
-                a = max(0.0, float(corte.get("inicio", 0)))
-                b = float(corte.get("fim", 0))
-                if b <= a or b-a < 1 or b-a > 12:
-                    raise ValueError("Um dos trechos escolhidos pela IA é inválido.")
-                cortes_ok.append((a,b))
-            cortes_ok.sort()
-            for idx in range(1, len(cortes_ok)):
-                if cortes_ok[idx][0] < cortes_ok[idx-1][1]:
-                    raise ValueError("Os trechos automáticos não podem se sobrepor.")
-            if cortes_ok:
-                duracao = sum(b-a for a,b in cortes_ok)
-                inicio = 0.0
             if duracao <= 0 or duracao > 1800:
                 raise ValueError("O trecho deve ter duração entre 0 e 30 minutos.")
             qualidade = request.form.get("qualidade", "720")
@@ -502,19 +460,6 @@ $('exportBtn').addEventListener('click',async()=>{
             nome=secure_filename(request.form.get("nome","mediabox_editado"))[:50] or "mediabox_editado"
             saida_nome=nome+"_"+str(int(time.time()))+".mp4"; saida=os.path.join(MEDIA,saida_nome)
             entrada=os.path.join(MEDIA,".mb_input_"+secrets.token_hex(5)+extensao); temporarios.append(entrada); upload.save(entrada)
-            if cortes_ok:
-                partes=[]
-                lista=os.path.join(MEDIA,".mb_concat_"+secrets.token_hex(5)+".txt"); temporarios.append(lista)
-                for a,b in cortes_ok:
-                    parte=os.path.join(MEDIA,".mb_cut_"+secrets.token_hex(5)+".mp4"); temporarios.append(parte)
-                    subprocess.run([ffmpeg_path(),"-y","-hide_banner","-loglevel","error","-ss",str(a),"-i",entrada,"-t",str(b-a),"-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","ultrafast","-crf","23","-c:a","aac","-avoid_negative_ts","make_zero",parte],check=True,timeout=240,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
-                    partes.append(parte)
-                with open(lista,"w",encoding="utf-8") as fp:
-                    for parte in partes:
-                        fp.write("file '" + parte + "'\n")
-                uniao=os.path.join(MEDIA,".mb_join_"+secrets.token_hex(5)+".mp4"); temporarios.append(uniao)
-                subprocess.run([ffmpeg_path(),"-y","-hide_banner","-loglevel","error","-f","concat","-safe","0","-i",lista,"-c","copy",uniao],check=True,timeout=240,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
-                entrada=uniao; inicio=0.0
             audio=request.files.get("audio")
             comando=[ffmpeg_path(),"-y","-hide_banner","-loglevel","error","-ss",str(inicio),"-i",entrada]
             if audio and audio.filename:
@@ -566,89 +511,6 @@ $('exportBtn').addEventListener('click',async()=>{
         job=EXPORT_JOBS.get(job_id)
         if not job: return jsonify({"erro":"Exportação não encontrada. Inicie novamente."}),404
         return jsonify(job)
-
-    @app.post("/editor-video/analisar")
-    def editor_video_analisar():
-        import json, mimetypes
-        chave = os.environ.get("GEMINI_API_KEY", "").strip()
-        if not chave: return jsonify({"erro":"Configure GEMINI_API_KEY nas variáveis do Render."}), 503
-        upload = request.files.get("video")
-        pedido = (request.form.get("comando") or "").strip()[:700]
-        if not upload or not upload.filename or not pedido: return jsonify({"erro":"Envie um vídeo e descreva a edição."}), 400
-        ext = os.path.splitext(upload.filename)[1].lower()
-        if ext not in VIDEO_EXT: return jsonify({"erro":"Formato de vídeo não suportado."}), 400
-        temp = os.path.join(MEDIA, ".mb_ai_" + secrets.token_hex(8) + ext)
-        file_name = None
-        try:
-            upload.save(temp)
-            size = os.path.getsize(temp)
-            if size > 120*1024*1024: return jsonify({"erro":"Vídeo acima de 120 MB. Envie um arquivo menor."}), 413
-            duration = float(request.form.get("duracao", "0") or 0)
-            if duration <= 0 or duration > 1800: return jsonify({"erro":"Não consegui identificar a duração do vídeo (limite de 30 minutos)."}), 400
-            mime = mimetypes.guess_type(upload.filename)[0] or "video/mp4"
-            root = "https://generativelanguage.googleapis.com"
-            start = requests.post(root+"/upload/v1beta/files", headers={"x-goog-api-key":chave,"X-Goog-Upload-Protocol":"resumable","X-Goog-Upload-Command":"start","X-Goog-Upload-Header-Content-Length":str(size),"X-Goog-Upload-Header-Content-Type":mime,"Content-Type":"application/json"}, json={"file":{"display_name":"mediabox-"+secrets.token_hex(4)}}, timeout=30)
-            start.raise_for_status(); upload_url = start.headers.get("x-goog-upload-url")
-            if not upload_url: raise RuntimeError("Gemini não forneceu o endereço de envio do vídeo.")
-            with open(temp,"rb") as stream:
-                sent = requests.post(upload_url, headers={"x-goog-api-key":chave,"X-Goog-Upload-Offset":"0","X-Goog-Upload-Command":"upload, finalize","Content-Length":str(size)}, data=stream, timeout=240)
-            sent.raise_for_status(); info = sent.json().get("file",{}); file_name=info.get("name"); uri=info.get("uri")
-            if not file_name or not uri: raise RuntimeError("Gemini não confirmou o recebimento do vídeo.")
-            for _ in range(60):
-                if info.get("state") == "ACTIVE": break
-                if info.get("state") == "FAILED": raise RuntimeError("Gemini não conseguiu processar este vídeo.")
-                time.sleep(2); check=requests.get(root+"/v1beta/"+file_name,headers={"x-goog-api-key":chave},timeout=20); check.raise_for_status(); info=check.json()
-            if info.get("state") != "ACTIVE": raise RuntimeError("O processamento do vídeo demorou demais. Tente novamente.")
-            prompt = ("Assista ao vídeo e escolha de 3 a 7 melhores momentos REAIS para uma montagem. Pedido: "+pedido+". Duração total: "+str(duration)+" segundos. Retorne intervalos em ordem cronológica, sem sobreposição, dentro da duração, cada um de 1 a 12 segundos. Não invente cenas nem timestamps. Retorne somente JSON válido com as chaves resumo, cortes (lista de objetos com inicio, fim e motivo), filtro, proporcao e velocidade. filtro permitido: none, cinema, bw, vintage, warm, cool ou sepia. proporcao permitida: original, 9:16, 1:1 ou 16:9. velocidade permitida: 0.5, 1, 1.25 ou 1.5.")
-            answer=requests.post(root+"/v1beta/models/gemini-3.1-pro-preview:generateContent",headers={"x-goog-api-key":chave},json={"contents":[{"parts":[{"file_data":{"mime_type":mime,"file_uri":uri}},{"text":prompt}]}],"generationConfig":{"responseMimeType":"application/json","temperature":0.2}},timeout=240)
-            answer.raise_for_status(); raw=answer.json()["candidates"][0]["content"]["parts"][0]["text"]; result=json.loads(raw)
-            cuts=[]
-            for item in result.get("cortes",[])[:7]:
-                try: a=max(0.0,float(item["inicio"])); b=min(duration,float(item["fim"]))
-                except (ValueError,TypeError,KeyError): continue
-                if b-a>=1: cuts.append({"inicio":round(a,2),"fim":round(b,2),"motivo":str(item.get("motivo",""))[:100]})
-            cuts.sort(key=lambda x:x["inicio"]); clean=[]
-            for cut in cuts:
-                if not clean or cut["inicio"]>=clean[-1]["fim"]: clean.append(cut)
-            if not clean: raise ValueError("A IA não encontrou trechos válidos. Tente outro vídeo ou pedido.")
-            return jsonify({"ok":True,"resumo":str(result.get("resumo","Montagem analisada."))[:250],"cortes":clean,"filtro":result.get("filtro") if result.get("filtro") in {"none","cinema","bw","vintage","warm","cool","sepia"} else "none","proporcao":result.get("proporcao") if result.get("proporcao") in {"original","9:16","1:1","16:9"} else "original","velocidade":str(result.get("velocidade","1")) if str(result.get("velocidade","1")) in {"0.5","1","1.25","1.5"} else "1"})
-        except requests.HTTPError as exc:
-            detail=""
-            try: detail=exc.response.json().get("error",{}).get("message","")
-            except Exception: pass
-            return jsonify({"erro":"Erro na API Gemini: "+(detail[:200] or str(exc)[:120])}), 502
-        except Exception as exc:
-            logger("Falha na análise automática: "+str(exc))
-            return jsonify({"erro":"Não foi possível analisar o vídeo: "+str(exc)[:200]}), 500
-        finally:
-            if file_name:
-                try: requests.delete("https://generativelanguage.googleapis.com/v1beta/"+file_name,headers={"x-goog-api-key":chave},timeout=10)
-                except Exception: pass
-            try:
-                if os.path.exists(temp): os.remove(temp)
-            except OSError: pass
-    @app.route("/mediabox-ia", methods=["GET", "POST"])
-    def mediabox_ia():
-        resposta = ""
-        erro = ""
-        if request.method == "POST":
-            pergunta = (request.form.get("pergunta") or "").strip()[:4000]
-            chave = os.environ.get("GEMINI_API_KEY", "").strip()
-            if not pergunta:
-                erro = "Escreva uma pergunta."
-            elif not chave:
-                erro = "A IA ainda não está conectada. Configure GEMINI_API_KEY nas variáveis do Render para ativar as respostas."
-            else:
-                try:
-                    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-preview:generateContent"
-                    r = requests.post(url, headers={"x-goog-api-key": chave}, json={"contents":[{"parts":[{"text":pergunta}]}]}, timeout=60)
-                    r.raise_for_status()
-                    dados = r.json()
-                    resposta = dados["candidates"][0]["content"]["parts"][0]["text"]
-                except Exception as exc:
-                    erro = "A IA não respondeu nesta tentativa: " + str(exc)[:250]
-        body = """<h1>🤖 MEDIABOX IA</h1><p>Assistente para dúvidas, ideias de vídeos, títulos, roteiros e organização de conteúdo.</p><section class="card"><form method="post"><textarea name="pergunta" rows="5" maxlength="4000" placeholder="Digite sua pergunta..." required>{{pergunta}}</textarea><button>Enviar pergunta</button></form>{% if erro %}<p class="result">{{erro}}</p>{% endif %}{% if resposta %}<h2>Resposta</h2><div class="item result">{{resposta}}</div>{% endif %}</section>"""
-        return render_template_string(page("MEDIABOX IA", body), pergunta=request.form.get("pergunta", ""), resposta=resposta, erro=erro)
 
     @app.route("/clima", methods=["GET", "POST"])
     def clima():
