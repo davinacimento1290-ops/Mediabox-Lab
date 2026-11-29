@@ -2647,7 +2647,9 @@ public class FloatingOverlayService extends Service {
                         playbackQueue.remove(selected);
                         String current = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
                             ? musicUris.get(currentMusicIndex) : null;
-                        playbackQueue.add(current != null && !current.equals(selected) ? 1 : 0, selected);
+                        int insertion = current != null && !current.equals(selected) && playbackQueue.contains(current)
+                            ? playbackQueue.indexOf(current) + 1 : 0;
+                        playbackQueue.add(Math.min(insertion, playbackQueue.size()), selected);
                         persistPlaybackSession();
                         setMusicStatus("Faixa movida para o início da fila.");
                     } else {
