@@ -1484,7 +1484,7 @@ public class FloatingOverlayService extends Service {
         if (lyricsDisplay == null) return;
         String uri = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
             ? musicUris.get(currentMusicIndex) : currentLyricsUri;
-        String lyrics = uri == null ? "" : trackLyrics.getOrDefault(uri, "");
+        String lyrics = uri == null ? "" : trackLyrics.containsKey(uri) ? trackLyrics.get(uri) : "";
         String[] lines = lyrics.split("\\r?\\n");
         if (lines.length == 0 || lyrics.trim().isEmpty()) {
             lyricsDisplay.setText("Nenhuma letra salva para esta música. Adicione a letra acima.");
@@ -1511,9 +1511,12 @@ public class FloatingOverlayService extends Service {
         }
         lyricsDisplay.setText(styled);
         if (activeLine >= 0 && lyricsScroll != null) {
+            final int lineToScroll = activeLine;
             lyricsScroll.post(() -> {
-                if (lyricsDisplay != null) lyricsScroll.smoothScrollTo(0,
-                    Math.max(0, activeLine * lyricsDisplay.getLineHeight()));
+                if (lyricsDisplay != null && lyricsScroll != null) {
+                    lyricsScroll.smoothScrollTo(0,
+                        Math.max(0, lineToScroll * lyricsDisplay.getLineHeight()));
+                }
             });
         }
     }
@@ -1597,6 +1600,7 @@ public class FloatingOverlayService extends Service {
                     updateMusicControls("Pausado: " + musicDisplayName(musicUris.get(currentMusicIndex)));
                 } else {
                     musicPlayer.start();
+                    startLyricsSynchronization();
                     updateMusicControls("Tocando: " + musicDisplayName(musicUris.get(currentMusicIndex)));
                 }
                 updateForegroundMusicNotification();
