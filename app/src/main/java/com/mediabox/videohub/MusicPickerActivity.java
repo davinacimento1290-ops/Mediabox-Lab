@@ -15,10 +15,16 @@ public class MusicPickerActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        boolean lyricsMode = "lyrics".equals(getIntent().getStringExtra("mode"));
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         picker.addCategory(Intent.CATEGORY_OPENABLE);
-        picker.setType("*/*");
-        picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "video/mp4"});
+        if (lyricsMode) {
+            picker.setType("text/*");
+            picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/plain", "application/octet-stream"});
+        } else {
+            picker.setType("*/*");
+            picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "video/mp4"});
+        }
         picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
         picker.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
         try {
@@ -52,7 +58,7 @@ public class MusicPickerActivity extends Activity {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service);
                 else startService(service);
-                Toast.makeText(this, "Importando música para a biblioteca privada do MEDIABOX...", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, lyricsMode ? "Importando e associando arquivo LRC..." : "Importando música para a biblioteca privada do MEDIABOX...", Toast.LENGTH_SHORT).show();
             } catch (Exception e) {
                 Toast.makeText(this, "Não foi possível adicionar as músicas. Ative o flutuante novamente.", Toast.LENGTH_LONG).show();
             }
