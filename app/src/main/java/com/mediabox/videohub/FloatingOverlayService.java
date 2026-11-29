@@ -1022,7 +1022,6 @@ public class FloatingOverlayService extends Service {
             item.setOnClickListener(v -> {
                 playbackQueue.clear();
                 playbackQueue.addAll(musicUris);
-                if (shuffleEnabled) Collections.shuffle(playbackQueue);
                 playMusic(index);
             });
             item.setOnLongClickListener(v -> {
@@ -1554,10 +1553,22 @@ public class FloatingOverlayService extends Service {
     private void playMusic(int index) {
         if (index < 0 || index >= musicUris.size()) return;
         String selectedUri = musicUris.get(index);
-        if (playbackQueue.isEmpty()) playbackQueue.addAll(musicUris);
+        if (playbackQueue.isEmpty()) {
+            playbackQueue.addAll(musicUris);
+            if (shuffleEnabled) {
+                playbackQueue.remove(selectedUri);
+                Collections.shuffle(playbackQueue);
+                playbackQueue.add(0, selectedUri);
+            }
+        }
         if (!playbackQueue.contains(selectedUri)) {
             playbackQueue.clear();
             playbackQueue.addAll(musicUris);
+            if (shuffleEnabled) {
+                playbackQueue.remove(selectedUri);
+                Collections.shuffle(playbackQueue);
+                playbackQueue.add(0, selectedUri);
+            }
         }
         stopMusicPlayerOnly();
         currentMusicIndex = index;
