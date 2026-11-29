@@ -709,13 +709,13 @@ public class FloatingOverlayService extends Service {
 
         playlistContainer = new LinearLayout(this);
         playlistContainer.setOrientation(LinearLayout.VERTICAL);
-        ScrollView playlistScroll = new ScrollView(this);
-        playlistScroll.setFillViewport(false);
-        playlistScroll.setVerticalScrollBarEnabled(false);
-        playlistScroll.addView(playlistContainer, new ScrollView.LayoutParams(-1, -2));
-        LinearLayout.LayoutParams playlistParams = new LinearLayout.LayoutParams(-1, dp(190));
+        playlistContainer.setClipToPadding(false);
+        playlistContainer.setPadding(0, 0, 0, dp(8));
+        LinearLayout.LayoutParams playlistParams = new LinearLayout.LayoutParams(-1, -2);
         playlistParams.topMargin = dp(4);
-        playerLibraryScreen.addView(playlistScroll, playlistParams);
+        // A lista usa o ScrollView principal do painel flutuante. Evita ScrollViews
+        // aninhados, que prendiam o gesto e impediam rolar todas as músicas.
+        playerLibraryScreen.addView(playlistContainer, playlistParams);
         playerContent.addView(playerLibraryScreen);
 
         // Módulos ainda não ligados a uma função real ficam identificados como planejados.
@@ -1570,26 +1570,43 @@ public class FloatingOverlayService extends Service {
         }
         int visibleTracks = 0;
         ArrayList<Integer> orderedIndices = new ArrayList<>();
-        for (int i = 0; i < musicUris.size(); i++) orderedIndices.add(i);
+        final ArrayList<String> sortKeys = new ArrayList<>(musicUris.size());
+        final ArrayList<Long> addedTimes = new ArrayList<>(musicUris.size());
+        for (int i = 0; i < musicUris.size(); i++) {
+            orderedIndices.add(i);
+            String uri = musicUris.get(i);
+            JSONObject meta = metadataFor(uri);
+            String key = "";
+            long addedAt = 0L;
+            try {
+                if ("title".equals(musicSortMode)) {
+                    key = trackTitle(uri);
+                } else if ("artist".equals(musicSortMode)) {
+                    key = meta.optString("artist", "");
+                } else if ("album".equals(musicSortMode)) {
+                    key = meta.optString("album", "");
+                } else {
+                    File stored = fileFromMusicUri(uri);
+                    addedAt = stored != null && stored.isFile() ? stored.lastModified() : 0L;
+                }
+            } catch (RuntimeException ignored) {
+                // Metadados danificados ou inacessíveis não podem derrubar o painel.
+            }
+            sortKeys.add(key == null ? "" : key);
+            addedTimes.add(addedAt);
+        }
+        // O comparador trabalha somente com chaves em memória. Não consulta ContentResolver
+        // nem arquivos repetidamente durante o sort (O(n log n)), evitando travamentos.
         Collections.sort(orderedIndices, (left, right) -> {
-            String leftUri = musicUris.get(left);
-            String rightUri = musicUris.get(right);
-            JSONObject leftMeta = metadataFor(leftUri);
-            JSONObject rightMeta = metadataFor(rightUri);
-            if ("title".equals(musicSortMode)) {
-                return trackTitle(leftUri).compareToIgnoreCase(trackTitle(rightUri));
+            if ("title".equals(musicSortMode) || "artist".equals(musicSortMode)
+                    || "album".equals(musicSortMode)) {
+                int comparison = sortKeys.get(left).compareToIgnoreCase(sortKeys.get(right));
+                if (comparison != 0) return comparison;
+            } else {
+                int comparison = Long.compare(addedTimes.get(right), addedTimes.get(left));
+                if (comparison != 0) return comparison;
             }
-            if ("artist".equals(musicSortMode)) {
-                return leftMeta.optString("artist", "").compareToIgnoreCase(rightMeta.optString("artist", ""));
-            }
-            if ("album".equals(musicSortMode)) {
-                return leftMeta.optString("album", "").compareToIgnoreCase(rightMeta.optString("album", ""));
-            }
-            File leftFile = fileFromMusicUri(leftUri);
-            File rightFile = fileFromMusicUri(rightUri);
-            long leftTime = leftFile == null ? 0L : leftFile.lastModified();
-            long rightTime = rightFile == null ? 0L : rightFile.lastModified();
-            return Long.compare(rightTime, leftTime);
+            return Integer.compare(left, right);
         });
         for (int position = 0; position < orderedIndices.size(); position++) {
             final int index = orderedIndices.get(position);
