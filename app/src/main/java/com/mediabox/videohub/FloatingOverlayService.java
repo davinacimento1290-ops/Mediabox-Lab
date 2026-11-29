@@ -180,6 +180,9 @@ public class FloatingOverlayService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             stopMusicPlayback();
+            getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+                .remove("session_uri").remove("session_position").remove("session_playing")
+                .remove("session_queue").apply();
             stopSelf();
             return START_NOT_STICKY;
         }
