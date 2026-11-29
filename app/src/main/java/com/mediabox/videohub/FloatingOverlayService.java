@@ -672,6 +672,16 @@ public class FloatingOverlayService extends Service {
             playerModuleScreen.setVisibility(View.VISIBLE);
             return;
         }
+        if ("playlists".equals(module)) {
+            buildPlaylistsModule();
+            playerModuleScreen.setVisibility(View.VISIBLE);
+            return;
+        }
+        if ("favorites".equals(module)) {
+            buildFavoritesModule();
+            playerModuleScreen.setVisibility(View.VISIBLE);
+            return;
+        }
         if ("lyrics".equals(module)) {
             buildLyricsModule();
             playerModuleScreen.setVisibility(View.VISIBLE);
@@ -2254,6 +2264,85 @@ public class FloatingOverlayService extends Service {
         }
         while (playbackHistory.size() > 100) playbackHistory.remove(0);
         persistMusicPlaylist();
+    }
+
+
+    private void buildPlaylistsModule() {
+        addModuleBackButton();
+        playerModuleScreen.addView(text("MINHAS PLAYLISTS", 15,
+            Color.rgb(103, 232, 249), true), new LinearLayout.LayoutParams(-1, dp(38)));
+        Button create = button("＋ Criar playlist");
+        playerModuleScreen.addView(create, new LinearLayout.LayoutParams(-1, dp(42)));
+        create.setOnClickListener(v -> createMusicPlaylist());
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        playerModuleScreen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (musicPlaylists.isEmpty()) {
+            list.addView(text("Nenhuma playlist criada. Crie uma para organizar suas músicas.",
+                12, Color.rgb(190, 205, 225), false));
+            return;
+        }
+        for (String name : new ArrayList<>(musicPlaylists.keySet())) {
+            ArrayList<String> tracks = musicPlaylists.get(name);
+            int count = tracks == null ? 0 : tracks.size();
+            Button item = button(name + "  •  " + count + " faixa(s)");
+            item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(46));
+            p.bottomMargin = dp(5);
+            list.addView(item, p);
+            item.setOnClickListener(v -> showPlaylistActions(name));
+        }
+    }
+
+    private void buildFavoritesModule() {
+        addModuleBackButton();
+        playerModuleScreen.addView(text("MÚSICAS FAVORITAS", 15,
+            Color.rgb(103, 232, 249), true), new LinearLayout.LayoutParams(-1, dp(38)));
+        Button playAll = button("▶  Reproduzir favoritos");
+        playerModuleScreen.addView(playAll, new LinearLayout.LayoutParams(-1, dp(42)));
+        playAll.setOnClickListener(v -> playFavorites());
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        playerModuleScreen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        int count = 0;
+        for (String uri : new ArrayList<>(favoriteMusicUris)) {
+            if (!musicUris.contains(uri)) continue;
+            count++;
+            Button item = button("♥  " + trackTitle(uri));
+            item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(44));
+            p.bottomMargin = dp(5);
+            list.addView(item, p);
+            item.setOnClickListener(v -> {
+                playbackQueue.clear();
+                playbackQueue.addAll(favoriteMusicUris);
+                playbackQueue.removeIf(saved -> !musicUris.contains(saved));
+                playMusic(musicUris.indexOf(uri));
+            });
+            item.setOnLongClickListener(v -> {
+                new AlertDialog.Builder(this).setTitle(trackTitle(uri))
+                    .setItems(new String[]{"Reproduzir", "Remover dos favoritos"}, (d, choice) -> {
+                        if (choice == 0) {
+                            playbackQueue.clear();
+                            playbackQueue.addAll(favoriteMusicUris);
+                            playbackQueue.removeIf(saved -> !musicUris.contains(saved));
+                            playMusic(musicUris.indexOf(uri));
+                        } else {
+                            toggleFavorite(uri);
+                            buildFavoritesModule();
+                        }
+                    }).show();
+                return true;
+            });
+        }
+        if (count == 0) {
+            list.addView(text("Você ainda não adicionou músicas aos favoritos.",
+                12, Color.rgb(190, 205, 225), false));
+        }
     }
 
     private void buildHistoryModule() {
