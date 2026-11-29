@@ -300,8 +300,7 @@ public class FloatingOverlayService extends Service {
             .setContentText("Painel flutuante em execução.")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .addAction(new Notification.Action.Builder(
+                        .addAction(new Notification.Action.Builder(
                 android.R.drawable.ic_menu_close_clear_cancel, "Desativar", stopPending
             ).build());
         return builder.build();
