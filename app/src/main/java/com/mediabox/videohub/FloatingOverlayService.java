@@ -464,8 +464,9 @@ public class FloatingOverlayService extends Service {
 
         LinearLayout playbackModes = new LinearLayout(this);
         playbackModes.setOrientation(LinearLayout.HORIZONTAL);
-        Button shuffleButton = button("⇄  ALEATÓRIO");
-        Button repeatButton = button("↻  REPETIR: OFF");
+        Button shuffleButton = button(shuffleEnabled ? "⇄  ALEATÓRIO: ON" : "⇄  ALEATÓRIO");
+        Button repeatButton = button(repeatMode == 0 ? "↻  REPETIR: OFF"
+            : repeatMode == 1 ? "↻  REPETIR: FILA" : "↻  REPETIR: FAIXA");
         LinearLayout.LayoutParams modeButtonParams = new LinearLayout.LayoutParams(0, dp(38), 1);
         modeButtonParams.setMargins(dp(2), dp(2), dp(2), dp(4));
         playbackModes.addView(shuffleButton, modeButtonParams);
