@@ -797,7 +797,7 @@ public class FloatingOverlayService extends Service {
             String duration = formatTrackDuration(metadata.optString("duration", ""));
             String subtitle = artist.isEmpty() ? duration : artist + (duration.isEmpty() ? "" : "  •  " + duration);
             String label = (i == currentMusicIndex ? "♫  " : "♪  ") + trackTitle(uri);
-            if (!subtitle.isEmpty()) label += "\\n" + subtitle;
+            if (!subtitle.isEmpty()) label += "\n" + subtitle;
             TextView item = text(label, 12, i == currentMusicIndex ? Color.rgb(103, 232, 249) : Color.WHITE, i == currentMusicIndex);
             item.setGravity(Gravity.CENTER_VERTICAL);
             item.setMaxLines(2);
