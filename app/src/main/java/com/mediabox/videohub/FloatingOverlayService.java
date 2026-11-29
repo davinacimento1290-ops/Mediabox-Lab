@@ -1741,6 +1741,12 @@ public class FloatingOverlayService extends Service {
             String newUri = Uri.fromFile(destination).toString();
             musicUris.remove(index);
             musicTrashUris.add(newUri);
+            // Mantém o histórico ligado ao arquivo mesmo enquanto ele está na lixeira.
+            for (JSONObject historyEntry : playbackHistory) {
+                if (oldUri.equals(historyEntry.optString("uri", ""))) {
+                    try { historyEntry.put("uri", newUri); } catch (Exception ignored) { }
+                }
+            }
             favoriteMusicUris.remove(oldUri);
             for (ArrayList<String> tracks : musicPlaylists.values()) tracks.remove(oldUri);
             playbackQueue.remove(oldUri);
@@ -2818,19 +2824,46 @@ public class FloatingOverlayService extends Service {
                 Color.rgb(190, 205, 225), false));
             return;
         }
+        ArrayList<String> historyQueue = new ArrayList<>();
+        for (JSONObject entry : playbackHistory) {
+            String historyUri = entry.optString("uri", "");
+            File historyFile = fileFromMusicUri(historyUri);
+            if (historyFile != null && historyFile.isFile() && !historyQueue.contains(historyUri)) {
+                historyQueue.add(historyUri);
+            }
+        }
         for (int i = playbackHistory.size() - 1; i >= 0; i--) {
             JSONObject entry = playbackHistory.get(i);
             String uri = entry.optString("uri", "");
-            Button item = button(entry.optString("title", trackTitle(uri)));
+            File historyFile = fileFromMusicUri(uri);
+            boolean available = historyFile != null && historyFile.isFile();
+            Button item = button(entry.optString("title", musicDisplayName(uri))
+                + (available ? "" : "  •  arquivo indisponível"));
             item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            item.setEnabled(available);
             list.addView(item, new LinearLayout.LayoutParams(-1, dp(44)));
             item.setOnClickListener(v -> {
+                if (!available) {
+                    setMusicStatus("O registro existe, mas o arquivo de áudio não está mais armazenado.");
+                    return;
+                }
+                // Se a faixa estiver na lixeira, restaura antes de reproduzir.
+                if (musicTrashUris.contains(uri)) restoreTrashItem(uri);
                 int index = musicUris.indexOf(uri);
-                if (index >= 0) {
-                    playbackQueue.clear();
-                    playbackQueue.addAll(musicUris);
-                    playMusic(index);
-                } else setMusicStatus("Esta faixa não está mais na biblioteca.");
+                if (index < 0) {
+                    setMusicStatus("Não foi possível localizar o arquivo para reprodução.");
+                    return;
+                }
+                playbackQueue.clear();
+                for (String queuedUri : historyQueue) {
+                    if (uri.equals(queuedUri) || musicUris.contains(queuedUri)) {
+                        if (musicUris.contains(queuedUri) && !playbackQueue.contains(queuedUri)) {
+                            playbackQueue.add(queuedUri);
+                        }
+                    }
+                }
+                if (!playbackQueue.contains(uri)) playbackQueue.add(0, uri);
+                playMusic(index);
             });
         }
     }
@@ -3063,8 +3096,12 @@ public class FloatingOverlayService extends Service {
         LinkedHashSet<String> validMetadata = new LinkedHashSet<>(validTracks);
         validMetadata.addAll(validTrash);
         musicMetadata.keySet().retainAll(validMetadata);
+        // Histórico é independente da biblioteca: manter registros cujos arquivos ainda
+        // existem, inclusive os que estão na lixeira.
         for (int i = playbackHistory.size() - 1; i >= 0; i--) {
-            if (!validTracks.contains(playbackHistory.get(i).optString("uri", ""))) playbackHistory.remove(i);
+            String historyUri = playbackHistory.get(i).optString("uri", "");
+            File historyFile = fileFromMusicUri(historyUri);
+            if (historyFile == null || !historyFile.isFile()) playbackHistory.remove(i);
         }
         for (String uri : new ArrayList<>(playbackQueue)) if (!validTracks.contains(uri)) playbackQueue.remove(uri);
         currentMusicIndex = currentUri == null ? -1 : musicUris.indexOf(currentUri);
