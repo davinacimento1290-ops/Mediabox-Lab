@@ -258,45 +258,21 @@ public class FloatingOverlayService extends Service {
                 } catch (Exception ignored) { }
             }
         });
-        mediaSession.setActive(true);
+        // A sessão fica inativa: o controle de música será feito somente no painel flutuante.
+        mediaSession.setActive(false);
     }
 
     private void updateMediaSessionState() {
         if (mediaSession == null || Build.VERSION.SDK_INT < 21) return;
-        String uri = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
-            ? musicUris.get(currentMusicIndex) : null;
-        MediaMetadata.Builder metadata = new MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE, uri == null ? "MEDIABOX Player" : trackTitle(uri))
-            .putString(MediaMetadata.METADATA_KEY_ARTIST, uri == null ? "" : metadataFor(uri).optString("artist", ""))
-            .putString(MediaMetadata.METADATA_KEY_ALBUM, uri == null ? "" : metadataFor(uri).optString("album", ""));
-        long duration = 0L;
-        long position = 0L;
-        boolean playing = false;
-        if (musicPlayer != null) {
-            try { duration = Math.max(0, musicPlayer.getDuration()); } catch (Exception ignored) { }
-            try { position = Math.max(0, musicPlayer.getCurrentPosition()); } catch (Exception ignored) { }
-            try { playing = musicPlayer.isPlaying(); } catch (Exception ignored) { }
-        }
-        metadata.putLong(MediaMetadata.METADATA_KEY_DURATION, duration);
-        mediaSession.setMetadata(metadata.build());
-        long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
-            | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
-            | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
-            | PlaybackState.ACTION_STOP;
-        float speed = playing ? getSharedPreferences("mediabox_music", MODE_PRIVATE).getFloat("playback_speed", 1.0f) : 0f;
-        PlaybackState state = new PlaybackState.Builder().setActions(actions)
-            .setState(uri == null ? PlaybackState.STATE_NONE
-                : playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
-                position, speed).build();
-        mediaSession.setPlaybackState(state);
+        try {
+            mediaSession.setActive(false);
+            mediaSession.setPlaybackState(null);
+            mediaSession.setMetadata(null);
+        } catch (Exception ignored) { }
     }
 
     private void applyMediaNotificationStyle(Notification.Builder builder) {
-        if (Build.VERSION.SDK_INT >= 21 && mediaSession != null) {
-            builder.setStyle(new Notification.MediaStyle()
-                .setMediaSession(mediaSession.getSessionToken())
-                .setShowActionsInCompactView(0, 1, 2));
-        }
+        // Não aplicar MediaStyle: impede o cartão de mídia na central do Redmi.
     }
 
     private void createNotificationChannel() {
@@ -320,19 +296,14 @@ public class FloatingOverlayService extends Service {
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
         builder.setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("MEDIABOX Downloader")
-            .setContentText("Downloader flutuante ativo.")
+            .setContentTitle("MEDIABOX ativo")
+            .setContentText("Painel flutuante em execução.")
             .setOngoing(true)
-            .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_previous,
-                "Anterior", musicServiceAction(ACTION_PREVIOUS_TRACK, 4105)).build())
-            .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_play,
-                "Reproduzir", musicServiceAction(ACTION_TOGGLE_PLAYBACK, 4106)).build())
-            .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_next,
-                "Próxima", musicServiceAction(ACTION_NEXT_TRACK, 4107)).build())
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
             .addAction(new Notification.Action.Builder(
                 android.R.drawable.ic_menu_close_clear_cancel, "Desativar", stopPending
             ).build());
-        applyMediaNotificationStyle(builder);
         return builder.build();
     }
 
@@ -1733,14 +1704,6 @@ public class FloatingOverlayService extends Service {
         catch (Exception ignored) { return null; }
     }
 
-    private boolean moveFileSafely(File source, File destination) {
-        if (source == null || !source.isFile()) return false;
-        File parent = destination.getParentFile();
-        if (parent != null && !parent.exists() && !parent.mkdirs()) return false;
-        if (destination.exists()) return false;
-        return source.renameTo(destination);
-    }
-
     private File uniqueMusicDestination(File directory, String originalName) {
         if (directory == null || originalName == null || originalName.trim().isEmpty()) return null;
         if (!directory.exists() && !directory.mkdirs()) return null;
@@ -2579,35 +2542,12 @@ public class FloatingOverlayService extends Service {
     }
 
     private void updateForegroundMusicNotification() {
+        // Atualiza apenas a notificação obrigatória e genérica do serviço.
+        // Título, capa e controles da música permanecem exclusivamente no painel flutuante.
         updateMediaSessionState();
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (manager == null) return;
-        Notification.Builder notice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-            ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
-        String title = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
-            ? musicDisplayName(musicUris.get(currentMusicIndex)) : "Reprodutor MEDIABOX";
-        Intent stop = new Intent(this, FloatingOverlayService.class);
-        stop.setAction(ACTION_STOP);
-        PendingIntent stopPending = PendingIntent.getService(this, 4104, stop,
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        boolean playing = musicPlayer != null && musicPlayer.isPlaying();
-        notice.setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("MEDIABOX • " + title)
-            .setContentText(playing ? "Reproduzindo em segundo plano" : "Reprodutor pausado")
-            .setOngoing(true)
-            .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_previous,
-                "Anterior", musicServiceAction(ACTION_PREVIOUS_TRACK, 4105)).build())
-            .addAction(new Notification.Action.Builder(playing ? android.R.drawable.ic_media_pause
-                    : android.R.drawable.ic_media_play, playing ? "Pausar" : "Reproduzir",
-                musicServiceAction(ACTION_TOGGLE_PLAYBACK, 4106)).build())
-            .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_next,
-                "Próxima", musicServiceAction(ACTION_NEXT_TRACK, 4107)).build())
-            .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,
-                "Desativar", stopPending).build());
-        applyMediaNotificationStyle(notice);
-        manager.notify(NOTIFICATION_ID, notice.build());
+        if (manager != null) manager.notify(NOTIFICATION_ID, buildNotification());
     }
-
 
 
     private void registerAudioBecomingNoisyReceiver() {
