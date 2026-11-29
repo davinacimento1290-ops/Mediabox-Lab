@@ -24,7 +24,7 @@ CARD = r"""
 #ai-studio-card .ai-check input{width:18px;min-height:18px;flex:0 0 18px;margin:1px 0 0}
 #ai-studio-card .ai-status{min-height:22px;margin-top:11px;color:#b8c9df;font-size:12px;overflow-wrap:anywhere}
 #ai-studio-card .ai-status.error{color:#ff9eaf}#ai-studio-card .ai-status.success{color:#8df0c4}
-@media(max-width:560px){#ai-studio-card .ai-modal-box{padding:14px;border-radius:16px}}
+@media(max-width:560px){ #ai-studio-card .ai-modal-box{padding:14px;border-radius:16px}}
 </style>
 <div class="section-head"><div class="section-icon">✦</div><div><h2>MEDIABOX AI STUDIO</h2><p>Criação de imagens com APIs configuradas neste dispositivo.</p></div></div>
 <div class="ai-note">As chaves ficam cifradas no Android Keystore do APK e não são enviadas ao servidor MEDIABOX. O sistema não escolhe modelos pagos automaticamente. Confirme no provedor se o modelo tem uso gratuito: limites e cobranças são definidos pelo próprio provedor.</div>
