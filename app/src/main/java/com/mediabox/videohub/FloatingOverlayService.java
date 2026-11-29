@@ -891,6 +891,7 @@ public class FloatingOverlayService extends Service {
     private void importMusicFiles(ArrayList<String> incoming) {
         mediaImports.execute(() -> {
             int imported = 0;
+            int importedLrc = 0;
             String failure = null;
             ArrayList<String> importedUris = new ArrayList<>();
             HashMap<String, JSONObject> importedMetadata = new HashMap<>();
@@ -935,7 +936,7 @@ public class FloatingOverlayService extends Service {
                         if (matchedUri == null) throw new java.io.IOException(
                             "Nenhuma música com o mesmo nome foi encontrada. O LRC precisa ter o mesmo nome da faixa.");
                         importedLyrics.put(matchedUri, lrcText);
-                        imported++;
+                        importedLrc++;
                         continue;
                     }
                     String safeName = originalName.replace('/', '_').replace('\\', '_')
@@ -996,6 +997,7 @@ public class FloatingOverlayService extends Service {
                 }
             }
             final int count = imported;
+            final int lrcCount = importedLrc;
             final String error = failure;
             handler.post(() -> {
                 for (String importedUri : importedUris) {
@@ -1018,9 +1020,11 @@ public class FloatingOverlayService extends Service {
                 String message = count > 0
                     ? count + " música(s) copiadas para a biblioteca privada do MEDIABOX."
                     : "Nenhuma música foi importada.";
+                if (lrcCount > 0) message += " " + lrcCount + " arquivo(s) LRC associado(s) automaticamente.";
                 if (error != null) message += " Erro: " + error;
                 updateMusicControls(message);
-                if (count > 0) Toast.makeText(this, count + " música(s) importadas.", Toast.LENGTH_LONG).show();
+                if (count > 0 || lrcCount > 0) Toast.makeText(this,
+                    count + " música(s) e " + lrcCount + " letra(s) LRC importadas.", Toast.LENGTH_LONG).show();
             });
         });
     }
