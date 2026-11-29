@@ -567,6 +567,19 @@ public class FloatingOverlayService extends Service {
                     if (!library.exists() && !library.mkdirs()) {
                         throw new java.io.IOException("Não foi possível criar a biblioteca privada.");
                     }
+                    long expectedSize = -1L;
+                    try (Cursor sizeCursor = getContentResolver().query(
+                            source, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+                        if (sizeCursor != null && sizeCursor.moveToFirst()) {
+                            int sizeColumn = sizeCursor.getColumnIndex(OpenableColumns.SIZE);
+                            if (sizeColumn >= 0 && !sizeCursor.isNull(sizeColumn)) {
+                                expectedSize = sizeCursor.getLong(sizeColumn);
+                            }
+                        }
+                    } catch (Exception ignored) { }
+                    if (expectedSize > 0 && library.getUsableSpace() < expectedSize + (5L * 1024L * 1024L)) {
+                        throw new java.io.IOException("Espaço insuficiente no armazenamento do celular para importar esta música.");
+                    }
                     String unique = UUID.randomUUID().toString().substring(0, 8);
                     File destination = new File(library, unique + "_" + safeName);
                     temporary = new File(library, destination.getName() + ".part");
@@ -612,6 +625,7 @@ public class FloatingOverlayService extends Service {
     private void loadMusicPlaylist() {
         musicUris.clear();
         SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
+        ArrayList<String> legacyUris = new ArrayList<>();
         try {
             JSONArray saved = new JSONArray(prefs.getString("playlist", "[]"));
             for (int i = 0; i < saved.length(); i++) {
@@ -619,9 +633,13 @@ public class FloatingOverlayService extends Service {
                 if (uri.startsWith("file://")) {
                     File stored = new File(Uri.parse(uri).getPath());
                     if (stored.isFile()) musicUris.add(uri);
+                } else if (uri.startsWith("content://")) {
+                    legacyUris.add(uri);
                 }
             }
         } catch (Exception ignored) { }
+        // Migra automaticamente as referências antigas para cópias privadas.
+        if (!legacyUris.isEmpty()) importMusicFiles(legacyUris);
     }
 
     private void persistMusicPlaylist() {
