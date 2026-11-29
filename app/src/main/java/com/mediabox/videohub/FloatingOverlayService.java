@@ -61,6 +61,7 @@ import java.util.UUID;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.concurrent.ExecutorService;
@@ -460,6 +461,17 @@ public class FloatingOverlayService extends Service {
         playerLibraryScreen.addView(playbackModes);
         shuffleButton.setOnClickListener(v -> {
             shuffleEnabled = !shuffleEnabled;
+            if (shuffleEnabled && currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()) {
+                String currentUri = musicUris.get(currentMusicIndex);
+                if (!playbackQueue.isEmpty() && playbackQueue.contains(currentUri)) {
+                    ArrayList<String> remaining = new ArrayList<>(playbackQueue);
+                    remaining.remove(currentUri);
+                    Collections.shuffle(remaining);
+                    playbackQueue.clear();
+                    playbackQueue.add(currentUri);
+                    playbackQueue.addAll(remaining);
+                }
+            }
             shuffleButton.setText(shuffleEnabled ? "⇄  ALEATÓRIO: ON" : "⇄  ALEATÓRIO");
             persistMusicCollections();
         });
@@ -975,6 +987,7 @@ public class FloatingOverlayService extends Service {
             item.setOnClickListener(v -> {
                 playbackQueue.clear();
                 playbackQueue.addAll(musicUris);
+                if (shuffleEnabled) Collections.shuffle(playbackQueue);
                 playMusic(index);
             });
             item.setOnLongClickListener(v -> {
@@ -1183,6 +1196,7 @@ public class FloatingOverlayService extends Service {
         if (tracks == null) return;
         playbackQueue.clear();
         for (String uri : tracks) if (musicUris.contains(uri)) playbackQueue.add(uri);
+        if (shuffleEnabled) Collections.shuffle(playbackQueue);
         if (playbackQueue.isEmpty()) {
             setMusicStatus("Esta playlist ainda não tem músicas disponíveis.");
             return;
@@ -1285,6 +1299,7 @@ public class FloatingOverlayService extends Service {
     private void playFavorites() {
         playbackQueue.clear();
         for (String uri : favoriteMusicUris) if (musicUris.contains(uri)) playbackQueue.add(uri);
+        if (shuffleEnabled) Collections.shuffle(playbackQueue);
         if (playbackQueue.isEmpty()) {
             setMusicStatus("Você ainda não adicionou favoritos.");
             return;
@@ -1377,11 +1392,7 @@ public class FloatingOverlayService extends Service {
             updateMusicControls("Fim da fila de reprodução.");
             return;
         }
-        int nextPosition;
-        if (shuffleEnabled && playbackQueue.size() > 1) {
-            do { nextPosition = (int) (Math.random() * playbackQueue.size()); }
-            while (nextPosition == position);
-        } else nextPosition = (position + 1) % playbackQueue.size();
+        int nextPosition = (position + 1) % playbackQueue.size();
         int nextIndex = musicUris.indexOf(playbackQueue.get(nextPosition));
         if (nextIndex >= 0) playMusic(nextIndex);
     }
