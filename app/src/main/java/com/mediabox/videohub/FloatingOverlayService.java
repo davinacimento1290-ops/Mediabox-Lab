@@ -50,6 +50,9 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.UUID;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
@@ -89,6 +92,7 @@ public class FloatingOverlayService extends Service {
     private volatile boolean downloadRunning;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
+    private final ExecutorService mediaImports = Executors.newSingleThreadExecutor();
     private final Runnable pollStatus = new Runnable() {
         @Override public void run() {
             if (!downloadRunning) return;
@@ -123,16 +127,7 @@ public class FloatingOverlayService extends Service {
         }
         if (intent != null && ACTION_ADD_TRACKS.equals(intent.getAction())) {
             ArrayList<String> incoming = intent.getStringArrayListExtra("music_uris");
-            if (incoming != null) {
-                for (String uri : incoming) {
-                    if (uri != null && uri.startsWith("content://") && !musicUris.contains(uri)) musicUris.add(uri);
-                }
-                persistMusicPlaylist();
-                handler.post(() -> {
-                    if (panelOpen) renderMusicPlaylist();
-                    updateMusicControls(musicUris.size() + " música(s) na biblioteca.");
-                });
-            }
+            if (incoming != null && !incoming.isEmpty()) importMusicFiles(incoming);
         }
         return START_STICKY;
     }
@@ -551,6 +546,66 @@ public class FloatingOverlayService extends Service {
         }
     }
 
+    private void importMusicFiles(ArrayList<String> incoming) {
+        mediaImports.execute(() -> {
+            int imported = 0;
+            String failure = null;
+            for (String raw : incoming) {
+                if (raw == null || !raw.startsWith("content://")) continue;
+                Uri source = Uri.parse(raw);
+                File temporary = null;
+                try {
+                    String originalName = musicDisplayName(raw);
+                    String safeName = originalName.replaceAll("[\\\\/:*?\\"<>|]", "_").trim();
+                    if (safeName.isEmpty() || ".".equals(safeName) || "..".equals(safeName)) {
+                        safeName = "audio_" + System.currentTimeMillis();
+                    }
+                    File library = new File(getFilesDir(), "music-library");
+                    if (!library.exists() && !library.mkdirs()) {
+                        throw new java.io.IOException("Não foi possível criar a biblioteca privada.");
+                    }
+                    String unique = UUID.randomUUID().toString().substring(0, 8);
+                    File destination = new File(library, unique + "_" + safeName);
+                    temporary = new File(library, destination.getName() + ".part");
+                    try (InputStream input = getContentResolver().openInputStream(source);
+                         FileOutputStream output = new FileOutputStream(temporary)) {
+                        if (input == null) throw new java.io.IOException("O Android não conseguiu abrir o arquivo selecionado.");
+                        byte[] buffer = new byte[64 * 1024];
+                        int count;
+                        while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                        output.getFD().sync();
+                    }
+                    if (temporary.length() == 0) throw new java.io.IOException("O arquivo selecionado está vazio.");
+                    if (!temporary.renameTo(destination)) {
+                        throw new java.io.IOException("Não foi possível finalizar a cópia para a biblioteca.");
+                    }
+                    String storedUri = Uri.fromFile(destination).toString();
+                    if (!musicUris.contains(storedUri)) {
+                        musicUris.add(storedUri);
+                        imported++;
+                    }
+                    temporary = null;
+                } catch (Exception e) {
+                    failure = e.getMessage() == null ? "Falha ao importar um arquivo." : e.getMessage();
+                } finally {
+                    if (temporary != null && temporary.exists()) temporary.delete();
+                }
+            }
+            persistMusicPlaylist();
+            final int count = imported;
+            final String error = failure;
+            handler.post(() -> {
+                if (panelOpen) renderMusicPlaylist();
+                String message = count > 0
+                    ? count + " música(s) copiadas para a biblioteca privada do MEDIABOX."
+                    : "Nenhuma música foi importada.";
+                if (error != null) message += " Erro: " + error;
+                updateMusicControls(message);
+                if (count > 0) Toast.makeText(this, count + " música(s) importadas.", Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
     private void loadMusicPlaylist() {
         musicUris.clear();
         SharedPreferences prefs = getSharedPreferences("mediabox_music", MODE_PRIVATE);
@@ -558,7 +613,10 @@ public class FloatingOverlayService extends Service {
             JSONArray saved = new JSONArray(prefs.getString("playlist", "[]"));
             for (int i = 0; i < saved.length(); i++) {
                 String uri = saved.optString(i, "");
-                if (uri.startsWith("content://")) musicUris.add(uri);
+                if (uri.startsWith("file://")) {
+                    File stored = new File(Uri.parse(uri).getPath());
+                    if (stored.isFile()) musicUris.add(uri);
+                }
             }
         } catch (Exception ignored) { }
     }
@@ -584,7 +642,8 @@ public class FloatingOverlayService extends Service {
             if (cursor != null) cursor.close();
         }
         String last = uri.getLastPathSegment();
-        return last == null ? "Arquivo de áudio" : last;
+        if (last == null) return "Arquivo de áudio";
+        return last.matches("^[0-9a-fA-F]{8}_.*") ? last.substring(9) : last;
     }
 
     private void renderMusicPlaylist() {
@@ -921,6 +980,7 @@ public class FloatingOverlayService extends Service {
             bubble = null;
         }
         network.shutdownNow();
+        mediaImports.shutdown();
         stopMusicPlayback();
         super.onDestroy();
     }
