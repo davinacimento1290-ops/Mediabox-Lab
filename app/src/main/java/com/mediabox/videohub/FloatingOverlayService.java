@@ -137,6 +137,7 @@ public class FloatingOverlayService extends Service {
     private Visualizer musicVisualizer;
     private VisualizerBarsView visualizerBarsView;
     private BroadcastReceiver musicFeatureReceiver;
+    private BroadcastReceiver audioBecomingNoisyReceiver;
 
     private boolean panelOpen;
     private volatile boolean downloadRunning;
@@ -186,6 +187,7 @@ public class FloatingOverlayService extends Service {
         createNotificationChannel();
         loadMusicPlaylist();
         registerMusicFeatureReceiver();
+        registerAudioBecomingNoisyReceiver();
         restoreSleepTimer();
         startForeground(NOTIFICATION_ID, buildNotification());
         handler.postDelayed(this::restorePlaybackSession, 700L);
@@ -2185,6 +2187,30 @@ public class FloatingOverlayService extends Service {
     }
 
 
+
+    private void registerAudioBecomingNoisyReceiver() {
+        audioBecomingNoisyReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (!AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) return;
+                if (musicPlayer != null) {
+                    try {
+                        if (musicPlayer.isPlaying()) {
+                            musicPlayer.pause();
+                            handler.removeCallbacks(playbackProgressTask);
+                            stopLyricsSynchronization();
+                            persistPlaybackSession();
+                            updateMusicControls("Pausado porque o fone foi desconectado.");
+                            updateForegroundMusicNotification();
+                        }
+                    } catch (Exception ignored) { }
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(audioBecomingNoisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(audioBecomingNoisyReceiver, filter);
+    }
+
     private PendingIntent musicServiceAction(String action, int requestCode) {
         Intent command = new Intent(this, FloatingOverlayService.class);
         command.setAction(action);
@@ -2916,6 +2942,10 @@ public class FloatingOverlayService extends Service {
         if (musicFeatureReceiver != null) {
             try { unregisterReceiver(musicFeatureReceiver); } catch (Exception ignored) { }
             musicFeatureReceiver = null;
+        }
+        if (audioBecomingNoisyReceiver != null) {
+            try { unregisterReceiver(audioBecomingNoisyReceiver); } catch (Exception ignored) { }
+            audioBecomingNoisyReceiver = null;
         }
         network.shutdownNow();
         mediaImports.shutdown();
