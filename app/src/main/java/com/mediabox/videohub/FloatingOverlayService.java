@@ -715,7 +715,9 @@ public class FloatingOverlayService extends Service {
         JSONArray saved = new JSONArray();
         for (String uri : musicUris) saved.put(uri);
         JSONObject metadata = new JSONObject();
-        for (String uri : musicUris) {
+        ArrayList<String> allMetadataUris = new ArrayList<>(musicUris);
+        allMetadataUris.addAll(musicTrashUris);
+        for (String uri : allMetadataUris) {
             JSONObject item = musicMetadata.get(uri);
             if (item != null) {
                 try { metadata.put(uri, item); } catch (Exception ignored) { }
