@@ -971,6 +971,13 @@ public class FloatingOverlayService extends Service {
                 }
             }
         } catch (Exception ignored) { }
+        try {
+            JSONArray savedQueue = new JSONArray(prefs.getString("playback_queue", "[]"));
+            for (int i = 0; i < savedQueue.length(); i++) {
+                String uri = savedQueue.optString(i, "");
+                if (musicUris.contains(uri) && !playbackQueue.contains(uri)) playbackQueue.add(uri);
+            }
+        } catch (Exception ignored) { }
         // Migra referências antigas e procura letras incorporadas em faixas já importadas.
         if (!legacyUris.isEmpty()) importMusicFiles(legacyUris);
         scanExistingTracksForEmbeddedLyrics();
@@ -1012,7 +1019,8 @@ public class FloatingOverlayService extends Service {
             .putBoolean("shuffle", shuffleEnabled)
             .putInt("repeat_mode", repeatMode)
             .putString("music_sort_mode", musicSortMode)
-            .putString("history", new JSONArray(playbackHistory).toString()).apply();
+            .putString("history", new JSONArray(playbackHistory).toString())
+            .putString("playback_queue", new JSONArray(playbackQueue).toString()).apply();
     }
 
     private void persistMusicCollections() {
@@ -2650,10 +2658,12 @@ public class FloatingOverlayService extends Service {
                         int insertion = current != null && !current.equals(selected) && playbackQueue.contains(current)
                             ? playbackQueue.indexOf(current) + 1 : 0;
                         playbackQueue.add(Math.min(insertion, playbackQueue.size()), selected);
+                        persistMusicPlaylist();
                         persistPlaybackSession();
                         setMusicStatus("Faixa movida para o início da fila.");
                     } else {
                         playbackQueue.remove(selected);
+                        persistMusicPlaylist();
                         persistPlaybackSession();
                         setMusicStatus("Faixa removida da fila.");
                     }
@@ -3008,7 +3018,8 @@ public class FloatingOverlayService extends Service {
             .putString("session_uri", uri)
             .putInt("session_position", position)
             .putBoolean("session_playing", playing)
-            .putString("session_queue", queue.toString());
+            .putString("session_queue", queue.toString())
+            .putString("playback_queue", queue.toString());
         if (prefs.getBoolean("save_playback_position", true)) edit.apply();
         else edit.putInt("session_position", 0).apply();
     }
