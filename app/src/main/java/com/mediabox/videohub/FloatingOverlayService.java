@@ -648,6 +648,8 @@ public class FloatingOverlayService extends Service {
 
     private void openPlayerModule(String module, String label) {
         if ("library".equals(module)) {
+            releaseMusicVisualizer();
+            visualizerBarsView = null;
             if (playerHome != null) playerHome.setVisibility(View.GONE);
             if (playerModuleScreen != null) playerModuleScreen.setVisibility(View.GONE);
             if (playerLibraryScreen != null) playerLibraryScreen.setVisibility(View.VISIBLE);
@@ -2058,7 +2060,11 @@ public class FloatingOverlayService extends Service {
         if (position == playbackQueue.size() - 1 && repeatMode == 0) {
             stopMusicPlayerOnly();
             currentMusicIndex = -1;
+            getSharedPreferences("mediabox_music", MODE_PRIVATE).edit()
+                .remove("session_uri").remove("session_position").remove("session_playing")
+                .remove("session_queue").apply();
             updateMusicControls("Fim da fila de reprodução.");
+            updateForegroundMusicNotification();
             return;
         }
         int nextPosition = (position + 1) % playbackQueue.size();
@@ -2107,16 +2113,30 @@ public class FloatingOverlayService extends Service {
         stop.setAction(ACTION_STOP);
         PendingIntent stopPending = PendingIntent.getService(this, 4104, stop,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        boolean playing = musicPlayer != null && musicPlayer.isPlaying();
         notice.setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle("MEDIABOX • " + title)
-            .setContentText(musicPlayer != null && musicPlayer.isPlaying() ? "Reproduzindo em segundo plano" : "Reprodutor pronto")
+            .setContentText(playing ? "Reproduzindo em segundo plano" : "Reprodutor pausado")
             .setOngoing(true)
-            .addAction(new Notification.Action.Builder(
-                android.R.drawable.ic_menu_close_clear_cancel, "Desativar", stopPending
-            ).build());
+            .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_previous,
+                "Anterior", musicServiceAction(ACTION_PREVIOUS_TRACK, 4105)).build())
+            .addAction(new Notification.Action.Builder(playing ? android.R.drawable.ic_media_pause
+                    : android.R.drawable.ic_media_play, playing ? "Pausar" : "Reproduzir",
+                musicServiceAction(ACTION_TOGGLE_PLAYBACK, 4106)).build())
+            .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_next,
+                "Próxima", musicServiceAction(ACTION_NEXT_TRACK, 4107)).build())
+            .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,
+                "Desativar", stopPending).build());
         manager.notify(NOTIFICATION_ID, notice.build());
     }
 
+
+    private PendingIntent musicServiceAction(String action, int requestCode) {
+        Intent command = new Intent(this, FloatingOverlayService.class);
+        command.setAction(action);
+        return PendingIntent.getService(this, requestCode, command,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
 
     private void registerMusicFeatureReceiver() {
         musicFeatureReceiver = new BroadcastReceiver() {
