@@ -25,7 +25,8 @@ public class MusicPickerActivity extends Activity {
             picker.setType("*/*");
             picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "video/mp4"});
         }
-        picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
+        // SAF permite selecionar várias faixas em uma única operação.
+        picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, !lyricsMode);
         picker.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
         try {
             startActivityForResult(picker, REQUEST_AUDIO_FILES);
@@ -44,11 +45,22 @@ public class MusicPickerActivity extends Activity {
             return;
         }
 
+        boolean lyricsMode = "lyrics".equals(getIntent().getStringExtra("mode"));
         ArrayList<String> selected = new ArrayList<>();
-        Uri uri = data.getData();
-        if (uri != null) {
-            keepReadPermission(uri);
-            selected.add(uri.toString());
+        if (data.getClipData() != null) {
+            android.content.ClipData clips = data.getClipData();
+            for (int i = 0; i < clips.getItemCount(); i++) {
+                Uri selectedUri = clips.getItemAt(i).getUri();
+                if (selectedUri == null) continue;
+                keepReadPermission(selectedUri);
+                if (!selected.contains(selectedUri.toString())) selected.add(selectedUri.toString());
+            }
+        } else {
+            Uri uri = data.getData();
+            if (uri != null) {
+                keepReadPermission(uri);
+                selected.add(uri.toString());
+            }
         }
 
         if (!selected.isEmpty()) {
@@ -58,7 +70,10 @@ public class MusicPickerActivity extends Activity {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service);
                 else startService(service);
-                Toast.makeText(this, lyricsMode ? "Importando e associando arquivo LRC..." : "Importando música para a biblioteca privada do MEDIABOX...", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, lyricsMode
+                    ? "Importando arquivo(s) LRC..."
+                    : "Importando " + selected.size() + " arquivo(s) para a biblioteca do MEDIABOX...",
+                    Toast.LENGTH_SHORT).show();
             } catch (Exception e) {
                 Toast.makeText(this, "Não foi possível adicionar as músicas. Ative o flutuante novamente.", Toast.LENGTH_LONG).show();
             }
