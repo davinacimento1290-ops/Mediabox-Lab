@@ -36,6 +36,7 @@ public class MainActivity extends Activity {
     private static final String HOME_URL = "https://mediabox-lab-staging.up.railway.app/";
     private static final String APP_HOST = "mediabox-lab-staging.up.railway.app";
     private static final int REQUEST_WRITE_STORAGE = 4102;
+    private static final int REQUEST_POST_NOTIFICATIONS = 4106;
 
     private WebView webView;
     private FrameLayout root;
@@ -179,6 +180,7 @@ public class MainActivity extends Activity {
         root.addView(floatingButton, floatingParams);
 
         setContentView(root);
+        requestNotificationPermissionIfNeeded();
         if (savedInstanceState != null) webView.restoreState(savedInstanceState);
         else webView.loadUrl(HOME_URL);
     }
@@ -236,6 +238,17 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Permissão necessária para salvar na pasta Downloads.", Toast.LENGTH_LONG).show();
                 pendingDownload = null;
             }
+        } else if (requestCode == REQUEST_POST_NOTIFICATIONS) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(this, "Notificações do MEDIABOX ativadas.", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_POST_NOTIFICATIONS);
         }
     }
 
