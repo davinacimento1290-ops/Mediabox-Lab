@@ -52,7 +52,7 @@ public class MusicPickerActivity extends Activity {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service);
                 else startService(service);
-                Toast.makeText(this, selected.size() + " música(s) adicionada(s) ao MEDIABOX.", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Importando música para a biblioteca privada do MEDIABOX...", Toast.LENGTH_SHORT).show();
             } catch (Exception e) {
                 Toast.makeText(this, "Não foi possível adicionar as músicas. Ative o flutuante novamente.", Toast.LENGTH_LONG).show();
             }
