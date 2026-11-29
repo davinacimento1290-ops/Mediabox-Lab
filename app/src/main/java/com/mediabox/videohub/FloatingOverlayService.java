@@ -662,6 +662,7 @@ public class FloatingOverlayService extends Service {
             String failure = null;
             ArrayList<String> importedUris = new ArrayList<>();
             HashMap<String, JSONObject> importedMetadata = new HashMap<>();
+            HashMap<String, String> importedLyrics = new HashMap<>();
             for (String raw : incoming) {
                 if (raw == null || !raw.startsWith("content://")) continue;
                 Uri source = Uri.parse(raw);
@@ -716,6 +717,8 @@ public class FloatingOverlayService extends Service {
                     }
                     importedUris.add(storedUri);
                     importedMetadata.put(storedUri, metadata);
+                    String embeddedLyrics = extractEmbeddedLyrics(destination);
+                    if (!embeddedLyrics.isEmpty()) importedLyrics.put(storedUri, embeddedLyrics);
                     imported++;
                 } catch (Exception e) {
                     failure = e.getMessage() == null ? "Falha ao importar um arquivo." : e.getMessage();
@@ -730,6 +733,11 @@ public class FloatingOverlayService extends Service {
                     if (!musicUris.contains(importedUri)) {
                         musicUris.add(importedUri);
                         musicMetadata.put(importedUri, importedMetadata.get(importedUri));
+                    }
+                    String embeddedLyrics = importedLyrics.get(importedUri);
+                    if (embeddedLyrics != null && !embeddedLyrics.trim().isEmpty()
+                            && !trackLyrics.containsKey(importedUri)) {
+                        trackLyrics.put(importedUri, embeddedLyrics);
                     }
                 }
                 persistMusicPlaylist();
@@ -812,8 +820,9 @@ public class FloatingOverlayService extends Service {
                 }
             }
         } catch (Exception ignored) { }
-        // Migra automaticamente as referências antigas para cópias privadas.
+        // Migra referências antigas e procura letras incorporadas em faixas já importadas.
         if (!legacyUris.isEmpty()) importMusicFiles(legacyUris);
+        scanExistingTracksForEmbeddedLyrics();
     }
 
     private void persistMusicPlaylist() {
@@ -855,6 +864,207 @@ public class FloatingOverlayService extends Service {
 
     private void persistMusicCollections() {
         persistMusicPlaylist();
+    }
+
+
+    private void scanExistingTracksForEmbeddedLyrics() {
+        ArrayList<String> candidates = new ArrayList<>();
+        for (String uri : musicUris) {
+            if (!trackLyrics.containsKey(uri) || trackLyrics.get(uri) == null
+                    || trackLyrics.get(uri).trim().isEmpty()) candidates.add(uri);
+        }
+        if (candidates.isEmpty()) return;
+        mediaImports.execute(() -> {
+            HashMap<String, String> found = new HashMap<>();
+            for (String uri : candidates) {
+                try {
+                    File file = new File(Uri.parse(uri).getPath());
+                    if (!file.isFile()) continue;
+                    String lyrics = extractEmbeddedLyrics(file);
+                    if (!lyrics.isEmpty()) found.put(uri, lyrics);
+                } catch (Exception ignored) { }
+            }
+            if (!found.isEmpty()) handler.post(() -> {
+                for (String uri : found.keySet()) {
+                    if (!trackLyrics.containsKey(uri) || trackLyrics.get(uri) == null
+                            || trackLyrics.get(uri).trim().isEmpty()) {
+                        trackLyrics.put(uri, found.get(uri));
+                    }
+                }
+                persistMusicPlaylist();
+                if (currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()) {
+                    String current = musicUris.get(currentMusicIndex);
+                    if (found.containsKey(current)) renderLyricsAtCurrentPosition();
+                }
+                Toast.makeText(this, found.size() + " letra(s) incorporada(s) encontrada(s).",
+                    Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    private String extractEmbeddedLyrics(File file) {
+        if (file == null || !file.isFile()) return "";
+        String name = file.getName().toLowerCase(java.util.Locale.ROOT);
+        try {
+            if (name.endsWith(".mp3") || name.endsWith(".wav") || name.endsWith(".aiff")
+                    || name.endsWith(".aif")) {
+                String id3 = extractId3Lyrics(file);
+                if (!id3.isEmpty()) return id3;
+            }
+            if (name.endsWith(".m4a") || name.endsWith(".mp4") || name.endsWith(".m4b")
+                    || name.endsWith(".m4p")) {
+                String mp4 = extractMp4Lyrics(file);
+                if (!mp4.isEmpty()) return mp4;
+            }
+        } catch (Exception ignored) { }
+        return "";
+    }
+
+    private String extractId3Lyrics(File file) {
+        try (java.io.RandomAccessFile input = new java.io.RandomAccessFile(file, "r")) {
+            if (input.length() < 10) return "";
+            byte[] header = new byte[10];
+            input.readFully(header);
+            if (header[0] != 'I' || header[1] != 'D' || header[2] != '3') return "";
+            int major = header[3] & 0xff;
+            if (major < 3 || major > 4) return "";
+            int tagSize = ((header[6] & 0x7f) << 21) | ((header[7] & 0x7f) << 14)
+                | ((header[8] & 0x7f) << 7) | (header[9] & 0x7f);
+            if (tagSize <= 0 || tagSize > 16 * 1024 * 1024 || tagSize > input.length() - 10) return "";
+            byte[] tag = new byte[tagSize];
+            input.readFully(tag);
+            int offset = 0;
+            while (offset + 10 <= tag.length) {
+                String frameId = new String(tag, offset, 4, java.nio.charset.StandardCharsets.ISO_8859_1);
+                if (frameId.trim().isEmpty()) break;
+                int frameSize;
+                if (major == 4) {
+                    frameSize = ((tag[offset + 4] & 0x7f) << 21)
+                        | ((tag[offset + 5] & 0x7f) << 14)
+                        | ((tag[offset + 6] & 0x7f) << 7) | (tag[offset + 7] & 0x7f);
+                } else {
+                    frameSize = ((tag[offset + 4] & 0xff) << 24)
+                        | ((tag[offset + 5] & 0xff) << 16)
+                        | ((tag[offset + 6] & 0xff) << 8) | (tag[offset + 7] & 0xff);
+                }
+                if (frameSize <= 0 || frameSize > tag.length - offset - 10) break;
+                int payloadStart = offset + 10;
+                if ("USLT".equals(frameId)) {
+                    String lyrics = decodeUnsynchronizedLyrics(tag, payloadStart, frameSize);
+                    if (!lyrics.isEmpty()) return lyrics;
+                } else if ("SYLT".equals(frameId)) {
+                    String lyrics = decodeSynchronizedLyrics(tag, payloadStart, frameSize);
+                    if (!lyrics.isEmpty()) return lyrics;
+                }
+                offset = payloadStart + frameSize;
+            }
+        } catch (Exception ignored) { }
+        return "";
+    }
+
+    private String decodeUnsynchronizedLyrics(byte[] data, int offset, int length) {
+        if (length < 5) return "";
+        int encoding = data[offset] & 0xff;
+        int textStart = offset + 4;
+        int end = offset + length;
+        int terminator = findEncodedTerminator(data, textStart, end, encoding);
+        if (terminator < 0) return "";
+        int lyricsStart = terminator + ((encoding == 1 || encoding == 2) ? 2 : 1);
+        return decodeId3Text(data, lyricsStart, end - lyricsStart, encoding).trim();
+    }
+
+    private String decodeSynchronizedLyrics(byte[] data, int offset, int length) {
+        if (length < 7) return "";
+        int encoding = data[offset] & 0xff;
+        int timestampFormat = data[offset + 4] & 0xff;
+        int cursor = offset + 6;
+        int end = offset + length;
+        int descriptorEnd = findEncodedTerminator(data, cursor, end, encoding);
+        if (descriptorEnd < 0) return "";
+        cursor = descriptorEnd + ((encoding == 1 || encoding == 2) ? 2 : 1);
+        StringBuilder result = new StringBuilder();
+        while (cursor < end) {
+            int textEnd = findEncodedTerminator(data, cursor, end, encoding);
+            if (textEnd < 0 || textEnd + ((encoding == 1 || encoding == 2) ? 2 : 1) + 4 > end) break;
+            String line = decodeId3Text(data, cursor, textEnd - cursor, encoding).trim();
+            int terminatorSize = (encoding == 1 || encoding == 2) ? 2 : 1;
+            cursor = textEnd + terminatorSize;
+            long timestamp = ((long) (data[cursor] & 0xff) << 24)
+                | ((long) (data[cursor + 1] & 0xff) << 16)
+                | ((long) (data[cursor + 2] & 0xff) << 8) | (data[cursor + 3] & 0xff);
+            cursor += 4;
+            if (line.isEmpty()) continue;
+            long millis = timestampFormat == 2 ? timestamp : timestamp * 1000L;
+            long minutes = millis / 60000L;
+            long seconds = (millis / 1000L) % 60L;
+            long centiseconds = (millis % 1000L) / 10L;
+            result.append(String.format(java.util.Locale.US, "[%02d:%02d.%02d] %s\n",
+                minutes, seconds, centiseconds, line));
+        }
+        return result.toString().trim();
+    }
+
+    private int findEncodedTerminator(byte[] data, int start, int end, int encoding) {
+        int step = (encoding == 1 || encoding == 2) ? 2 : 1;
+        for (int i = start; i + step <= end; i += step) {
+            if (data[i] == 0 && (step == 1 || data[i + 1] == 0)) return i;
+        }
+        return -1;
+    }
+
+    private String decodeId3Text(byte[] data, int offset, int length, int encoding) {
+        if (length <= 0) return "";
+        try {
+            int charset = encoding == 1 ? 1 : encoding == 2 ? 2
+                : encoding == 3 ? 3 : 0;
+            java.nio.charset.Charset decoder = charset == 1
+                ? java.nio.charset.Charset.forName("UTF-16")
+                : charset == 2 ? java.nio.charset.Charset.forName("UTF-16BE")
+                : charset == 3 ? java.nio.charset.StandardCharsets.UTF_8
+                : java.nio.charset.StandardCharsets.ISO_8859_1;
+            return new String(data, offset, length, decoder);
+        } catch (Exception ignored) { return ""; }
+    }
+
+    private String extractMp4Lyrics(File file) {
+        try (java.io.RandomAccessFile input = new java.io.RandomAccessFile(file, "r")) {
+            long length = input.length();
+            if (length < 16) return "";
+            byte[] buffer = new byte[64 * 1024];
+            byte[] marker = new byte[]{(byte) 0xa9, 'l', 'y', 'r'};
+            long position = 0;
+            int carry = 0;
+            while (position < length) {
+                int read = (int) Math.min(buffer.length - carry, length - position);
+                input.seek(position);
+                input.readFully(buffer, carry, read);
+                int available = carry + read;
+                for (int i = 0; i <= available - 12; i++) {
+                    if (buffer[i] != marker[0] || buffer[i + 1] != marker[1]
+                            || buffer[i + 2] != marker[2] || buffer[i + 3] != marker[3]) continue;
+                    int limit = Math.min(available, i + 64 * 1024);
+                    for (int j = i + 4; j <= limit - 8; j++) {
+                        if (buffer[j + 4] == 'd' && buffer[j + 5] == 'a'
+                                && buffer[j + 6] == 't' && buffer[j + 7] == 'a') {
+                            int atomSize = ((buffer[j] & 0xff) << 24)
+                                | ((buffer[j + 1] & 0xff) << 16)
+                                | ((buffer[j + 2] & 0xff) << 8) | (buffer[j + 3] & 0xff);
+                            int dataStart = j + 16;
+                            int dataLength = atomSize - 16;
+                            if (atomSize >= 16 && dataLength > 0 && dataLength <= limit - dataStart) {
+                                String lyrics = new String(buffer, dataStart, dataLength,
+                                    java.nio.charset.StandardCharsets.UTF_8).trim();
+                                if (!lyrics.isEmpty()) return lyrics;
+                            }
+                        }
+                    }
+                }
+                position += read;
+                carry = Math.min(12, available);
+                System.arraycopy(buffer, available - carry, buffer, 0, carry);
+            }
+        } catch (Exception ignored) { }
+        return "";
     }
 
     private JSONObject readTrackMetadata(File file) {
