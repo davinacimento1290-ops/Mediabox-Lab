@@ -1804,16 +1804,16 @@ public class FloatingOverlayService extends Service {
         }
     }
 
-    private void restoreTrashItem(String uri) {
+    private String restoreTrashItem(String uri) {
         int index = musicTrashUris.indexOf(uri);
-        if (index < 0) return;
+        if (index < 0) return null;
         try {
             File source = fileFromMusicUri(uri);
             File library = new File(getFilesDir(), "music-library");
             File destination = source == null ? null : uniqueMusicDestination(library, source.getName());
             if (!moveFileSafely(source, destination)) {
                 setMusicStatus("Não foi possível restaurar o arquivo. Ele continua na lixeira.");
-                return;
+                return null;
             }
             String newUri = Uri.fromFile(destination).toString();
             musicTrashUris.remove(uri);
@@ -1826,11 +1826,18 @@ public class FloatingOverlayService extends Service {
             if (savedLyrics != null) trackLyrics.put(newUri, savedLyrics);
             JSONObject metadata = musicMetadata.remove(uri);
             if (metadata != null) musicMetadata.put(newUri, metadata);
+            for (JSONObject historyEntry : playbackHistory) {
+                if (uri.equals(historyEntry.optString("uri", ""))) {
+                    try { historyEntry.put("uri", newUri); } catch (Exception ignored) { }
+                }
+            }
             persistMusicPlaylist();
             renderMusicPlaylist();
             setMusicStatus("Música restaurada para a biblioteca.");
+            return newUri;
         } catch (RuntimeException error) {
             setMusicStatus("Não foi possível restaurar esse item. Ele continua na lixeira.");
+            return null;
         }
     }
 
@@ -2848,21 +2855,26 @@ public class FloatingOverlayService extends Service {
                     return;
                 }
                 // Se a faixa estiver na lixeira, restaura antes de reproduzir.
-                if (musicTrashUris.contains(uri)) restoreTrashItem(uri);
-                int index = musicUris.indexOf(uri);
+                String playableUri = uri;
+                if (musicTrashUris.contains(uri)) {
+                    playableUri = restoreTrashItem(uri);
+                    if (playableUri == null) return;
+                    for (int q = 0; q < historyQueue.size(); q++) {
+                        if (uri.equals(historyQueue.get(q))) historyQueue.set(q, playableUri);
+                    }
+                }
+                int index = musicUris.indexOf(playableUri);
                 if (index < 0) {
                     setMusicStatus("Não foi possível localizar o arquivo para reprodução.");
                     return;
                 }
                 playbackQueue.clear();
                 for (String queuedUri : historyQueue) {
-                    if (uri.equals(queuedUri) || musicUris.contains(queuedUri)) {
-                        if (musicUris.contains(queuedUri) && !playbackQueue.contains(queuedUri)) {
-                            playbackQueue.add(queuedUri);
-                        }
+                    if (musicUris.contains(queuedUri) && !playbackQueue.contains(queuedUri)) {
+                        playbackQueue.add(queuedUri);
                     }
                 }
-                if (!playbackQueue.contains(uri)) playbackQueue.add(0, uri);
+                if (!playbackQueue.contains(playableUri)) playbackQueue.add(0, playableUri);
                 playMusic(index);
             });
         }
