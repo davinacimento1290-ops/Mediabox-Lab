@@ -67,6 +67,7 @@ import org.json.JSONObject;
 import org.json.JSONArray;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -125,6 +126,9 @@ public class FloatingOverlayService extends Service {
     private TextView lyricsDisplay;
     private ScrollView lyricsScroll;
     private final HashMap<String, String> trackLyrics = new HashMap<>();
+    private final java.util.HashSet<String> lyricLookupInProgress = new java.util.HashSet<>();
+    private final java.util.HashSet<String> lyricLookupAttempted = new java.util.HashSet<>();
+    private final ExecutorService lyricLookupExecutor = Executors.newSingleThreadExecutor();
     private String currentLyricsUri = null;
     private final ArrayList<String> musicUris = new ArrayList<>();
     private final ArrayList<String> musicTrashUris = new ArrayList<>();
@@ -2276,6 +2280,105 @@ public class FloatingOverlayService extends Service {
         lyricsParams.topMargin = dp(6);
         playerModuleScreen.addView(lyricsScroll, lyricsParams);
         renderLyricsAtCurrentPosition();
+        if (currentLyricsUri != null && (trackLyrics.get(currentLyricsUri) == null
+                || trackLyrics.get(currentLyricsUri).trim().isEmpty())) {
+            lookupAutomaticLyrics(currentLyricsUri);
+        }
+        Button automaticSearch = button("BUSCAR LETRA AUTOMATICAMENTE");
+        playerModuleScreen.addView(automaticSearch, new LinearLayout.LayoutParams(-1, dp(42)));
+        automaticSearch.setOnClickListener(v -> {
+            if (currentLyricsUri == null) {
+                setMusicStatus("Reproduza uma música antes de buscar a letra.");
+                return;
+            }
+            lyricLookupAttempted.remove(currentLyricsUri);
+            lookupAutomaticLyrics(currentLyricsUri);
+        });
+    }
+
+    private void lookupAutomaticLyrics(String uri) {
+        if (uri == null || uri.trim().isEmpty()) return;
+        String existing = trackLyrics.get(uri);
+        if (existing != null && !existing.trim().isEmpty()) return;
+        if (lyricLookupInProgress.contains(uri) || lyricLookupAttempted.contains(uri)) return;
+
+        JSONObject metadata = metadataFor(uri);
+        String title = metadata.optString("title", "").trim();
+        String artist = metadata.optString("artist", "").trim();
+        String displayName = musicDisplayName(uri);
+        String baseName = displayName.replaceFirst("(?i)\\.(mp3|m4a|mp4|flac|ogg|oga|opus|wav|aiff?)$", "").trim();
+        if (title.isEmpty()) title = baseName;
+        if (artist.isEmpty()) {
+            int separator = baseName.indexOf(" - ");
+            if (separator > 0 && separator < baseName.length() - 3) {
+                artist = baseName.substring(0, separator).trim();
+                if (metadata.optString("title", "").trim().isEmpty()) title = baseName.substring(separator + 3).trim();
+            }
+        }
+        if (artist.isEmpty() || title.isEmpty()) {
+            lyricLookupAttempted.add(uri);
+            if (uri.equals(currentLyricsUri) && lyricsDisplay != null) {
+                lyricsDisplay.setText("Não foi possível identificar artista e título. Edite os dados da música e toque em buscar novamente.");
+            }
+            return;
+        }
+
+        lyricLookupInProgress.add(uri);
+        lyricLookupAttempted.add(uri);
+        if (uri.equals(currentLyricsUri) && lyricsDisplay != null) {
+            lyricsDisplay.setText("Buscando letra automaticamente…");
+        }
+        final String queryArtist = artist;
+        final String queryTitle = title;
+        lyricLookupExecutor.execute(() -> {
+            String foundLyrics = "";
+            HttpURLConnection connection = null;
+            try {
+                String endpoint = "https://api.lyrics.ovh/v1/"
+                    + java.net.URLEncoder.encode(queryArtist, "UTF-8").replace("+", "%20") + "/"
+                    + java.net.URLEncoder.encode(queryTitle, "UTF-8").replace("+", "%20");
+                connection = (HttpURLConnection) new URL(endpoint).openConnection();
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(9000);
+                connection.setReadTimeout(12000);
+                connection.setUseCaches(false);
+                connection.setRequestProperty("Accept", "application/json");
+                connection.setRequestProperty("User-Agent", "MEDIABOX-Android/1.0");
+                int code = connection.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    try (InputStream input = connection.getInputStream();
+                         ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                        byte[] buffer = new byte[4096];
+                        int count;
+                        int total = 0;
+                        while ((count = input.read(buffer)) != -1 && total < 1024 * 1024) {
+                            int accepted = Math.min(count, 1024 * 1024 - total);
+                            output.write(buffer, 0, accepted);
+                            total += accepted;
+                            if (accepted < count) break;
+                        }
+                        JSONObject response = new JSONObject(output.toString("UTF-8"));
+                        foundLyrics = response.optString("lyrics", "").trim();
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+            final String result = foundLyrics;
+            handler.post(() -> {
+                lyricLookupInProgress.remove(uri);
+                if (!result.isEmpty()) {
+                    trackLyrics.put(uri, result);
+                    persistMusicCollections();
+                    if (uri.equals(currentLyricsUri)) renderLyricsAtCurrentPosition();
+                    if (uri.equals(currentLyricsUri) && lyricsDisplay != null) lyricsDisplay.setText(result);
+                    if (uri.equals(currentLyricsUri)) setMusicStatus("Letra encontrada automaticamente.");
+                } else if (uri.equals(currentLyricsUri) && lyricsDisplay != null) {
+                    lyricsDisplay.setText("Não encontramos essa letra no serviço automático. Confira artista e título ou adicione a letra manualmente.");
+                }
+            });
+        });
     }
 
     private long lyricTimestampMillis(String line) {
@@ -2408,6 +2511,9 @@ public class FloatingOverlayService extends Service {
                 }
                 if (resumeAfterPrepare) mp.start();
                 currentLyricsUri = musicUris.get(currentMusicIndex);
+                if (trackLyrics.get(currentLyricsUri) == null || trackLyrics.get(currentLyricsUri).trim().isEmpty()) {
+                    lookupAutomaticLyrics(currentLyricsUri);
+                }
                 recordTrackHistory(currentLyricsUri);
                 persistPlaybackSession();
                 handler.removeCallbacks(playbackCheckpoint);
@@ -3558,6 +3664,7 @@ public class FloatingOverlayService extends Service {
         }
         network.shutdownNow();
         mediaImports.shutdown();
+        lyricLookupExecutor.shutdownNow();
         stopMusicPlayback();
         if (mediaSession != null) {
             try { mediaSession.setActive(false); } catch (Exception ignored) { }
