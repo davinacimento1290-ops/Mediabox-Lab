@@ -75,6 +75,9 @@ public class FloatingOverlayService extends Service {
     private Button downloadButton;
     private VideoView videoPreview;
     private LinearLayout playerContent;
+    private LinearLayout playerHome;
+    private LinearLayout playerLibraryScreen;
+    private LinearLayout playerModuleScreen;
     private LinearLayout playlistContainer;
     private TextView musicStatus;
     private Button musicPlayButton;
@@ -352,17 +355,47 @@ public class FloatingOverlayService extends Service {
         playerContent = new LinearLayout(this);
         playerContent.setOrientation(LinearLayout.VERTICAL);
         playerContent.setVisibility(View.GONE);
-        TextView playerHeading = text("SUA MÚSICA, SEU JOGO", 16, Color.rgb(103, 232, 249), true);
-        LinearLayout.LayoutParams playerHeadingParams = new LinearLayout.LayoutParams(-1, dp(34));
-        playerHeadingParams.topMargin = dp(12);
-        playerContent.addView(playerHeading, playerHeadingParams);
-        TextView playerHint = text("Adicione arquivos de áudio do celular e continue ouvindo com o painel minimizado.", 11, Color.rgb(160, 180, 205), false);
-        playerContent.addView(playerHint, new LinearLayout.LayoutParams(-1, dp(42)));
 
-        Button addMusicButton = button("+  ADICIONAR MÚSICAS");
-        LinearLayout.LayoutParams addMusicParams = new LinearLayout.LayoutParams(-1, dp(48));
-        addMusicParams.topMargin = dp(8);
-        playerContent.addView(addMusicButton, addMusicParams);
+        // Central de módulos: cada recurso abre sua própria tela dentro do Reprodutor.
+        playerHome = new LinearLayout(this);
+        playerHome.setOrientation(LinearLayout.VERTICAL);
+        TextView playerHeading = text("MEDIABOX PLAYER", 17, Color.rgb(103, 232, 249), true);
+        playerHome.addView(playerHeading, new LinearLayout.LayoutParams(-1, dp(34)));
+        TextView playerHint = text("Sua central de música. Escolha um módulo para abrir.", 11,
+            Color.rgb(160, 180, 205), false);
+        playerHome.addView(playerHint, new LinearLayout.LayoutParams(-1, dp(34)));
+
+        addPlayerModuleRow(playerHome,
+            new String[]{"♫", "▤", "♥"},
+            new String[]{"Biblioteca", "Playlists", "Favoritos"},
+            new String[]{"library", "playlists", "favorites"});
+        addPlayerModuleRow(playerHome,
+            new String[]{"〽", "≋", "▥"},
+            new String[]{"Equalizador", "Letras", "Visualizador"},
+            new String[]{"equalizer", "lyrics", "visualizer"});
+        addPlayerModuleRow(playerHome,
+            new String[]{"◷", "◴", "⚙"},
+            new String[]{"Histórico", "Temporizador", "Configurações"},
+            new String[]{"history", "timer", "settings"});
+        playerContent.addView(playerHome);
+
+        // Tela da Biblioteca: mantém os controles de reprodução já existentes.
+        playerLibraryScreen = new LinearLayout(this);
+        playerLibraryScreen.setOrientation(LinearLayout.VERTICAL);
+        playerLibraryScreen.setVisibility(View.GONE);
+        Button libraryBack = button("‹  Voltar à central");
+        playerLibraryScreen.addView(libraryBack, new LinearLayout.LayoutParams(-1, dp(42)));
+        libraryBack.setOnClickListener(v -> showPlayerHome());
+
+        TextView libraryHeading = text("MINHA BIBLIOTECA", 15, Color.rgb(103, 232, 249), true);
+        LinearLayout.LayoutParams libraryHeadingParams = new LinearLayout.LayoutParams(-1, dp(32));
+        libraryHeadingParams.topMargin = dp(6);
+        playerLibraryScreen.addView(libraryHeading, libraryHeadingParams);
+
+        Button addMusicButton = button("+  ADICIONAR MÚSICA");
+        LinearLayout.LayoutParams addMusicParams = new LinearLayout.LayoutParams(-1, dp(46));
+        addMusicParams.topMargin = dp(6);
+        playerLibraryScreen.addView(addMusicButton, addMusicParams);
         addMusicButton.setOnClickListener(v -> abrirSeletorDeMusicas());
 
         LinearLayout musicControls = new LinearLayout(this);
@@ -371,37 +404,42 @@ public class FloatingOverlayService extends Service {
         Button previousMusicButton = button("|◀");
         musicPlayButton = button("▶  Reproduzir");
         Button nextMusicButton = button("▶|");
-        LinearLayout.LayoutParams controlSide = new LinearLayout.LayoutParams(0, dp(48), 1);
-        controlSide.setMargins(dp(3), dp(10), dp(3), dp(4));
+        LinearLayout.LayoutParams controlSide = new LinearLayout.LayoutParams(0, dp(46), 1);
+        controlSide.setMargins(dp(3), dp(8), dp(3), dp(4));
         musicControls.addView(previousMusicButton, controlSide);
-        LinearLayout.LayoutParams controlMain = new LinearLayout.LayoutParams(0, dp(48), 1.6f);
-        controlMain.setMargins(dp(3), dp(10), dp(3), dp(4));
+        LinearLayout.LayoutParams controlMain = new LinearLayout.LayoutParams(0, dp(46), 1.6f);
+        controlMain.setMargins(dp(3), dp(8), dp(3), dp(4));
         musicControls.addView(musicPlayButton, controlMain);
-        LinearLayout.LayoutParams controlNext = new LinearLayout.LayoutParams(0, dp(48), 1);
-        controlNext.setMargins(dp(3), dp(10), dp(3), dp(4));
+        LinearLayout.LayoutParams controlNext = new LinearLayout.LayoutParams(0, dp(46), 1);
+        controlNext.setMargins(dp(3), dp(8), dp(3), dp(4));
         musicControls.addView(nextMusicButton, controlNext);
-        playerContent.addView(musicControls);
+        playerLibraryScreen.addView(musicControls);
         previousMusicButton.setOnClickListener(v -> playPreviousMusic());
         nextMusicButton.setOnClickListener(v -> playNextMusic());
         musicPlayButton.setOnClickListener(v -> toggleMusicPlayback());
 
         musicStatus = text("Nenhuma música selecionada.", 11, Color.rgb(145, 166, 194), false);
         LinearLayout.LayoutParams musicStatusParams = new LinearLayout.LayoutParams(-1, dp(38));
-        musicStatusParams.topMargin = dp(5);
-        playerContent.addView(musicStatus, musicStatusParams);
+        musicStatusParams.topMargin = dp(4);
+        playerLibraryScreen.addView(musicStatus, musicStatusParams);
 
-        TextView libraryTitle = text("MINHA BIBLIOTECA", 10, Color.rgb(103, 232, 249), true);
-        LinearLayout.LayoutParams libraryTitleParams = new LinearLayout.LayoutParams(-1, dp(26));
-        libraryTitleParams.topMargin = dp(6);
-        playerContent.addView(libraryTitle, libraryTitleParams);
         playlistContainer = new LinearLayout(this);
         playlistContainer.setOrientation(LinearLayout.VERTICAL);
         ScrollView playlistScroll = new ScrollView(this);
         playlistScroll.setFillViewport(false);
-        playlistScroll.setVerticalScrollBarEnabled(true);
+        playlistScroll.setVerticalScrollBarEnabled(false);
         playlistScroll.addView(playlistContainer, new ScrollView.LayoutParams(-1, -2));
         LinearLayout.LayoutParams playlistParams = new LinearLayout.LayoutParams(-1, dp(190));
-        playerContent.addView(playlistScroll, playlistParams);
+        playlistParams.topMargin = dp(4);
+        playerLibraryScreen.addView(playlistScroll, playlistParams);
+        playerContent.addView(playerLibraryScreen);
+
+        // Módulos ainda não ligados a uma função real ficam identificados como planejados.
+        playerModuleScreen = new LinearLayout(this);
+        playerModuleScreen.setOrientation(LinearLayout.VERTICAL);
+        playerModuleScreen.setVisibility(View.GONE);
+        playerContent.addView(playerModuleScreen);
+
         card.addView(playerContent);
 
         downloadTab.setOnClickListener(v -> {
@@ -411,7 +449,7 @@ public class FloatingOverlayService extends Service {
         musicTab.setOnClickListener(v -> {
             downloaderContent.setVisibility(View.GONE);
             playerContent.setVisibility(View.VISIBLE);
-            renderMusicPlaylist();
+            showPlayerHome();
         });
         renderMusicPlaylist();
         updateMusicControls(null);
@@ -438,6 +476,69 @@ public class FloatingOverlayService extends Service {
         params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
         try { windowManager.addView(panel, params); }
         catch (Exception e) { panelOpen = false; panel = null; }
+    }
+
+    private void addPlayerModuleRow(LinearLayout parent, String[] icons, String[] labels, String[] modules) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, dp(94));
+        rowParams.topMargin = dp(5);
+        parent.addView(row, rowParams);
+        for (int i = 0; i < labels.length; i++) {
+            final String module = modules[i];
+            final String label = labels[i];
+            LinearLayout tile = new LinearLayout(this);
+            tile.setOrientation(LinearLayout.VERTICAL);
+            tile.setGravity(Gravity.CENTER);
+            tile.setPadding(dp(3), dp(5), dp(3), dp(5));
+            tile.setBackground(background(Color.rgb(14, 29, 49), Color.rgb(45, 83, 119), 14));
+            tile.setClickable(true);
+            tile.setFocusable(true);
+            LinearLayout.LayoutParams tileParams = new LinearLayout.LayoutParams(0, -1, 1);
+            tileParams.setMargins(dp(3), 0, dp(3), 0);
+            row.addView(tile, tileParams);
+            TextView icon = text(icons[i], 23, Color.rgb(103, 232, 249), true);
+            icon.setGravity(Gravity.CENTER);
+            tile.addView(icon, new LinearLayout.LayoutParams(-1, dp(38)));
+            TextView title = text(label, 10, Color.WHITE, true);
+            title.setGravity(Gravity.CENTER);
+            tile.addView(title, new LinearLayout.LayoutParams(-1, dp(28)));
+            tile.setOnClickListener(v -> openPlayerModule(module, label));
+        }
+    }
+
+    private void showPlayerHome() {
+        if (playerHome != null) playerHome.setVisibility(View.VISIBLE);
+        if (playerLibraryScreen != null) playerLibraryScreen.setVisibility(View.GONE);
+        if (playerModuleScreen != null) playerModuleScreen.setVisibility(View.GONE);
+        renderMusicPlaylist();
+    }
+
+    private void openPlayerModule(String module, String label) {
+        if ("library".equals(module)) {
+            if (playerHome != null) playerHome.setVisibility(View.GONE);
+            if (playerModuleScreen != null) playerModuleScreen.setVisibility(View.GONE);
+            if (playerLibraryScreen != null) playerLibraryScreen.setVisibility(View.VISIBLE);
+            renderMusicPlaylist();
+            return;
+        }
+        if (playerHome != null) playerHome.setVisibility(View.GONE);
+        if (playerLibraryScreen != null) playerLibraryScreen.setVisibility(View.GONE);
+        if (playerModuleScreen == null) return;
+        playerModuleScreen.removeAllViews();
+        Button back = button("‹  Voltar à central");
+        playerModuleScreen.addView(back, new LinearLayout.LayoutParams(-1, dp(42)));
+        back.setOnClickListener(v -> showPlayerHome());
+        TextView heading = text(label.toUpperCase(), 16, Color.rgb(103, 232, 249), true);
+        LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(-1, dp(42));
+        headingParams.topMargin = dp(12);
+        playerModuleScreen.addView(heading, headingParams);
+        TextView status = text("Este módulo está planejado para o MEDIABOX. Ele será ativado quando sua função real estiver implementada e testada.", 
+            12, Color.rgb(190, 205, 225), false);
+        status.setPadding(dp(10), dp(12), dp(10), dp(12));
+        status.setBackground(background(Color.rgb(14, 27, 45), Color.rgb(37, 57, 82), 12));
+        playerModuleScreen.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        playerModuleScreen.setVisibility(View.VISIBLE);
     }
 
     private void abrirSeletorDeMusicas() {
@@ -809,7 +910,8 @@ public class FloatingOverlayService extends Service {
         panelOpen = false;
         linkInput = null; statusText = null; titleText = null;
         progressBar = null; previewButton = null; downloadButton = null;
-        playerContent = null; playlistContainer = null; musicStatus = null; musicPlayButton = null;
+        playerContent = null; playerHome = null; playerLibraryScreen = null; playerModuleScreen = null;
+        playlistContainer = null; musicStatus = null; musicPlayButton = null;
     }
 
     @Override public void onDestroy() {
