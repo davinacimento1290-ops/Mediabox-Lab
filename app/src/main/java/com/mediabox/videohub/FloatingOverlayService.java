@@ -14,6 +14,9 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.media.MediaMetadata;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.media.MediaMetadataRetriever;
 import android.media.audiofx.Equalizer;
 import android.media.audiofx.Visualizer;
@@ -117,6 +120,7 @@ public class FloatingOverlayService extends Service {
     private String musicSortMode = "added";
     private Button musicPlayButton;
     private MediaPlayer musicPlayer;
+    private MediaSession mediaSession;
     private Equalizer musicEqualizer;
     private TextView lyricsDisplay;
     private ScrollView lyricsScroll;
@@ -187,6 +191,7 @@ public class FloatingOverlayService extends Service {
         super.onCreate();
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         createNotificationChannel();
+        initializeMediaSession();
         loadMusicPlaylist();
         registerMusicFeatureReceiver();
         registerAudioBecomingNoisyReceiver();
@@ -219,6 +224,81 @@ public class FloatingOverlayService extends Service {
         return START_STICKY;
     }
 
+    private void initializeMediaSession() {
+        if (Build.VERSION.SDK_INT < 21 || mediaSession != null) return;
+        mediaSession = new MediaSession(this, "MEDIABOX Player");
+        mediaSession.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
+            | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
+        mediaSession.setCallback(new MediaSession.Callback() {
+            @Override public void onPlay() {
+                if (musicPlayer == null) {
+                    if (currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()) playMusic(currentMusicIndex);
+                    else if (!musicUris.isEmpty()) playMusic(0);
+                } else {
+                    try { if (!musicPlayer.isPlaying()) toggleMusicPlayback(); } catch (Exception ignored) { }
+                }
+            }
+            @Override public void onPause() {
+                try { if (musicPlayer != null && musicPlayer.isPlaying()) toggleMusicPlayback(); }
+                catch (Exception ignored) { }
+            }
+            @Override public void onSkipToNext() { playNextMusic(); }
+            @Override public void onSkipToPrevious() { playPreviousMusic(); }
+            @Override public void onStop() {
+                stopMusicPlayback();
+                updateForegroundMusicNotification();
+            }
+            @Override public void onSeekTo(long position) {
+                if (musicPlayer == null) return;
+                try {
+                    musicPlayer.seekTo((int) Math.max(0L, Math.min(Integer.MAX_VALUE, position)));
+                    updatePlaybackProgressNow();
+                    persistPlaybackSession();
+                    updateForegroundMusicNotification();
+                } catch (Exception ignored) { }
+            }
+        });
+        mediaSession.setActive(true);
+    }
+
+    private void updateMediaSessionState() {
+        if (mediaSession == null || Build.VERSION.SDK_INT < 21) return;
+        String uri = currentMusicIndex >= 0 && currentMusicIndex < musicUris.size()
+            ? musicUris.get(currentMusicIndex) : null;
+        MediaMetadata.Builder metadata = new MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, uri == null ? "MEDIABOX Player" : trackTitle(uri))
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, uri == null ? "" : metadataFor(uri).optString("artist", ""))
+            .putString(MediaMetadata.METADATA_KEY_ALBUM, uri == null ? "" : metadataFor(uri).optString("album", ""));
+        long duration = 0L;
+        long position = 0L;
+        boolean playing = false;
+        if (musicPlayer != null) {
+            try { duration = Math.max(0, musicPlayer.getDuration()); } catch (Exception ignored) { }
+            try { position = Math.max(0, musicPlayer.getCurrentPosition()); } catch (Exception ignored) { }
+            try { playing = musicPlayer.isPlaying(); } catch (Exception ignored) { }
+        }
+        metadata.putLong(MediaMetadata.METADATA_KEY_DURATION, duration);
+        mediaSession.setMetadata(metadata.build());
+        long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+            | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
+            | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
+            | PlaybackState.ACTION_STOP;
+        float speed = playing ? getSharedPreferences("mediabox_music", MODE_PRIVATE).getFloat("playback_speed", 1.0f) : 0f;
+        PlaybackState state = new PlaybackState.Builder().setActions(actions)
+            .setState(uri == null ? PlaybackState.STATE_NONE
+                : playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                position, speed).build();
+        mediaSession.setPlaybackState(state);
+    }
+
+    private void applyMediaNotificationStyle(Notification.Builder builder) {
+        if (Build.VERSION.SDK_INT >= 21 && mediaSession != null) {
+            builder.setStyle(new Notification.MediaStyle()
+                .setMediaSession(mediaSession.getSessionToken())
+                .setShowActionsInCompactView(0, 1, 2));
+        }
+    }
+
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
@@ -246,6 +326,7 @@ public class FloatingOverlayService extends Service {
             .addAction(new Notification.Action.Builder(
                 android.R.drawable.ic_menu_close_clear_cancel, "Desativar", stopPending
             ).build());
+        applyMediaNotificationStyle(builder);
         return builder.build();
     }
 
@@ -2307,6 +2388,7 @@ public class FloatingOverlayService extends Service {
     }
 
     private void updateForegroundMusicNotification() {
+        updateMediaSessionState();
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (manager == null) return;
         Notification.Builder notice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -2331,6 +2413,7 @@ public class FloatingOverlayService extends Service {
                 "Próxima", musicServiceAction(ACTION_NEXT_TRACK, 4107)).build())
             .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,
                 "Desativar", stopPending).build());
+        applyMediaNotificationStyle(notice);
         manager.notify(NOTIFICATION_ID, notice.build());
     }
 
@@ -3273,6 +3356,11 @@ public class FloatingOverlayService extends Service {
         network.shutdownNow();
         mediaImports.shutdown();
         stopMusicPlayback();
+        if (mediaSession != null) {
+            try { mediaSession.setActive(false); } catch (Exception ignored) { }
+            try { mediaSession.release(); } catch (Exception ignored) { }
+            mediaSession = null;
+        }
         super.onDestroy();
     }
 
