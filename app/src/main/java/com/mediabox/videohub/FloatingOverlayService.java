@@ -1910,6 +1910,7 @@ public class FloatingOverlayService extends Service {
     }
 
     private void buildEqualizerModule() {
+        playerModuleScreen.removeAllViews();
         Button back = button("‹  Voltar à central");
         playerModuleScreen.addView(back, new LinearLayout.LayoutParams(-1, dp(42)));
         back.setOnClickListener(v -> showPlayerHome());
