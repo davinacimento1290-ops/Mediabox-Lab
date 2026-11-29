@@ -901,6 +901,43 @@ public class FloatingOverlayService extends Service {
                 File temporary = null;
                 try {
                     String originalName = musicDisplayName(raw);
+                    if (originalName.toLowerCase(java.util.Locale.ROOT).endsWith(".lrc")) {
+                        String lrcText;
+                        try (InputStream input = getContentResolver().openInputStream(source);
+                             java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream()) {
+                            if (input == null) throw new java.io.IOException("Não foi possível abrir o arquivo LRC.");
+                            byte[] buffer = new byte[8192];
+                            int count;
+                            int total = 0;
+                            while ((count = input.read(buffer)) != -1 && total < 524288) {
+                                int accepted = Math.min(count, 524288 - total);
+                                output.write(buffer, 0, accepted);
+                                total += accepted;
+                                if (accepted < count) break;
+                            }
+                            lrcText = output.toString("UTF-8").trim();
+                        }
+                        if (lrcText.isEmpty()) throw new java.io.IOException("O arquivo LRC está vazio.");
+                        String target = originalName.substring(0, originalName.length() - 4).trim()
+                            .toLowerCase(java.util.Locale.ROOT).replace('_', ' ').replace('-', ' ').trim();
+                        String matchedUri = null;
+                        for (String candidateUri : new ArrayList<>(musicUris)) {
+                            File candidate = fileFromMusicUri(candidateUri);
+                            if (candidate == null || !candidate.isFile()) continue;
+                            String candidateName = candidate.getName();
+                            if (candidateName.matches("^[0-9a-fA-F]{8}_.*")) candidateName = candidateName.substring(9);
+                            int dot = candidateName.lastIndexOf('.');
+                            if (dot > 0) candidateName = candidateName.substring(0, dot);
+                            candidateName = candidateName.toLowerCase(java.util.Locale.ROOT)
+                                .replace('_', ' ').replace('-', ' ').trim();
+                            if (candidateName.equals(target)) { matchedUri = candidateUri; break; }
+                        }
+                        if (matchedUri == null) throw new java.io.IOException(
+                            "Nenhuma música com o mesmo nome foi encontrada. O LRC precisa ter o mesmo nome da faixa.");
+                        importedLyrics.put(matchedUri, lrcText);
+                        imported++;
+                        continue;
+                    }
                     String safeName = originalName.replace('/', '_').replace('\\', '_')
                         .replace(':', '_').replace('*', '_').replace('?', '_')
                         .replace('"', '_').replace('<', '_').replace('>', '_')
@@ -971,6 +1008,10 @@ public class FloatingOverlayService extends Service {
                             && !trackLyrics.containsKey(importedUri)) {
                         trackLyrics.put(importedUri, embeddedLyrics);
                     }
+                }
+                for (String lyricUri : importedLyrics.keySet()) {
+                    String importedText = importedLyrics.get(lyricUri);
+                    if (importedText != null && !importedText.trim().isEmpty()) trackLyrics.put(lyricUri, importedText);
                 }
                 persistMusicPlaylist();
                 if (panelOpen) renderMusicPlaylist();
@@ -2276,6 +2317,16 @@ public class FloatingOverlayService extends Service {
         lyricsParams.topMargin = dp(6);
         playerModuleScreen.addView(lyricsScroll, lyricsParams);
         renderLyricsAtCurrentPosition();
+        Button importLrc = button("IMPORTAR ARQUIVO .LRC");
+        playerModuleScreen.addView(importLrc, new LinearLayout.LayoutParams(-1, dp(42)));
+        importLrc.setOnClickListener(v -> {
+            Intent picker = new Intent(this, MusicPickerActivity.class);
+            picker.putExtra("mode", "lyrics");
+            picker.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(picker);
+        });
+        playerModuleScreen.addView(text("O nome do arquivo .LRC deve ser igual ao nome da música. A letra será vinculada e sincronizada automaticamente.", 11,
+            Color.rgb(150, 170, 195), false));
     }
 
     private long lyricTimestampMillis(String line) {
