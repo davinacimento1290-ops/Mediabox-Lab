@@ -108,6 +108,9 @@ public class FloatingOverlayService extends Service {
     private LinearLayout playerModuleScreen;
     private LinearLayout playlistContainer;
     private TextView musicStatus;
+    private SeekBar musicSeekBar;
+    private TextView playbackTimeText;
+    private boolean userSeeking = false;
     private EditText musicSearchInput;
     private String musicSearchQuery = "";
     private Button musicPlayButton;
@@ -140,6 +143,19 @@ public class FloatingOverlayService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final ExecutorService mediaImports = Executors.newSingleThreadExecutor();
+    private final Runnable playbackProgressTask = new Runnable() {
+        @Override public void run() {
+            if (musicPlayer == null || musicSeekBar == null || playbackTimeText == null) return;
+            try {
+                int duration = Math.max(0, musicPlayer.getDuration());
+                int position = Math.max(0, musicPlayer.getCurrentPosition());
+                musicSeekBar.setMax(Math.max(1, duration));
+                if (!userSeeking) musicSeekBar.setProgress(Math.min(position, duration));
+                playbackTimeText.setText(formatPlaybackTime(position) + " / " + formatPlaybackTime(duration));
+                if (musicPlayer.isPlaying()) handler.postDelayed(this, 500L);
+            } catch (Exception ignored) { }
+        }
+    };
     private final Runnable playbackCheckpoint = new Runnable() {
         @Override public void run() {
             if (musicPlayer != null) {
@@ -496,6 +512,22 @@ public class FloatingOverlayService extends Service {
         controlNext.setMargins(dp(3), dp(8), dp(3), dp(4));
         musicControls.addView(nextMusicButton, controlNext);
         playerLibraryScreen.addView(musicControls);
+        playbackTimeText = text("0:00 / 0:00", 10, Color.rgb(160, 180, 205), false);
+        playerLibraryScreen.addView(playbackTimeText, new LinearLayout.LayoutParams(-1, dp(22)));
+        musicSeekBar = new SeekBar(this);
+        musicSeekBar.setMax(1);
+        playerLibraryScreen.addView(musicSeekBar, new LinearLayout.LayoutParams(-1, dp(30)));
+        musicSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) { }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { userSeeking = true; }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                userSeeking = false;
+                if (musicPlayer != null) {
+                    try { musicPlayer.seekTo(seekBar.getProgress()); updatePlaybackProgressNow(); }
+                    catch (Exception error) { setMusicStatus("Não foi possível avançar nesta faixa."); }
+                }
+            }
+        });
         previousMusicButton.setOnClickListener(v -> playPreviousMusic());
         nextMusicButton.setOnClickListener(v -> playNextMusic());
         musicPlayButton.setOnClickListener(v -> toggleMusicPlayback());
@@ -607,8 +639,10 @@ public class FloatingOverlayService extends Service {
         );
         params.gravity = Gravity.CENTER;
         params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
-        try { windowManager.addView(panel, params); }
-        catch (Exception e) { panelOpen = false; panel = null; }
+        try {
+            windowManager.addView(panel, params);
+            startPlaybackProgressUpdates();
+        } catch (Exception e) { panelOpen = false; panel = null; }
     }
 
     private void addPlayerModuleRow(LinearLayout parent, String[] icons, String[] labels, String[] modules) {
@@ -2018,6 +2052,7 @@ public class FloatingOverlayService extends Service {
                 handler.postDelayed(playbackCheckpoint, 5000L);
                 updateMusicControls(resumeAfterPrepare ? "Tocando: " + trackTitle(currentLyricsUri)
                     : "Pausado: " + trackTitle(currentLyricsUri));
+                startPlaybackProgressUpdates();
                 updateForegroundMusicNotification();
                 if (resumeAfterPrepare) startLyricsSynchronization();
                 if (visualizerBarsView != null && visualizerPermissionGranted) attachMusicVisualizer();
@@ -2045,10 +2080,12 @@ public class FloatingOverlayService extends Service {
             try {
                 if (musicPlayer.isPlaying()) {
                     musicPlayer.pause();
+                    handler.removeCallbacks(playbackProgressTask);
                     stopLyricsSynchronization();
                     updateMusicControls("Pausado: " + musicDisplayName(musicUris.get(currentMusicIndex)));
                 } else {
                     musicPlayer.start();
+                    startPlaybackProgressUpdates();
                     startLyricsSynchronization();
                     updateMusicControls("Tocando: " + musicDisplayName(musicUris.get(currentMusicIndex)));
                 }
@@ -2100,6 +2137,7 @@ public class FloatingOverlayService extends Service {
 
     private void stopMusicPlayerOnly() {
         stopLyricsSynchronization();
+        handler.removeCallbacks(playbackProgressTask);
         handler.removeCallbacks(playbackCheckpoint);
         releaseMusicVisualizer();
         if (musicEqualizer != null) {
@@ -2152,6 +2190,31 @@ public class FloatingOverlayService extends Service {
         command.setAction(action);
         return PendingIntent.getService(this, requestCode, command,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+
+    private String formatPlaybackTime(int millis) {
+        int totalSeconds = Math.max(0, millis) / 1000;
+        return String.format(java.util.Locale.getDefault(), "%d:%02d",
+            totalSeconds / 60, totalSeconds % 60);
+    }
+
+    private void startPlaybackProgressUpdates() {
+        handler.removeCallbacks(playbackProgressTask);
+        if (musicPlayer != null && musicSeekBar != null && playbackTimeText != null) {
+            handler.post(playbackProgressTask);
+        }
+    }
+
+    private void updatePlaybackProgressNow() {
+        if (musicPlayer == null || musicSeekBar == null || playbackTimeText == null) return;
+        try {
+            int duration = Math.max(0, musicPlayer.getDuration());
+            int position = Math.max(0, musicPlayer.getCurrentPosition());
+            musicSeekBar.setMax(Math.max(1, duration));
+            musicSeekBar.setProgress(Math.min(position, duration));
+            playbackTimeText.setText(formatPlaybackTime(position) + " / " + formatPlaybackTime(duration));
+        } catch (Exception ignored) { }
     }
 
     private void registerMusicFeatureReceiver() {
@@ -2837,6 +2900,8 @@ public class FloatingOverlayService extends Service {
         progressBar = null; previewButton = null; downloadButton = null;
         playerContent = null; playerHome = null; playerLibraryScreen = null; playerModuleScreen = null;
         playlistContainer = null; musicStatus = null; musicPlayButton = null; musicSearchInput = null;
+        musicSeekBar = null; playbackTimeText = null; userSeeking = false;
+        handler.removeCallbacks(playbackProgressTask);
     }
 
     @Override public void onDestroy() {
