@@ -27,6 +27,8 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.widget.CheckBox;
 import android.provider.OpenableColumns;
+import android.provider.MediaStore;
+import android.os.Environment;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.text.SpannableStringBuilder;
@@ -3444,6 +3446,137 @@ public class FloatingOverlayService extends Service {
         }
     }
 
+
+    /**
+     * TikTok precisa chegar ao armazenamento como MP4 real. Não confia apenas
+     * no nome do arquivo: valida HTTP, MIME e a assinatura ISO-BMFF (ftyp).
+     */
+    private Uri downloadTikTokMp4(String sourceUrl, String requestedName) throws Exception {
+        HttpURLConnection connection = null;
+        InputStream input = null;
+        OutputStream output = null;
+        Uri savedUri = null;
+        File temporaryFile = null;
+        File legacyFinalFile = null;
+
+        try {
+            connection = (HttpURLConnection) new URL(sourceUrl).openConnection();
+            connection.setInstanceFollowRedirects(true);
+            connection.setConnectTimeout(20000);
+            connection.setReadTimeout(120000);
+            connection.setUseCaches(false);
+            connection.setRequestProperty("Accept", "video/mp4,application/octet-stream;q=0.9,*/*;q=0.1");
+            connection.setRequestProperty("User-Agent", "MEDIABOX-Android/1.0");
+
+            String cookie = CookieManager.getInstance().getCookie(BASE_URL);
+            if (cookie != null && !cookie.isEmpty()) {
+                connection.setRequestProperty("Cookie", cookie);
+            }
+
+            int responseCode = connection.getResponseCode();
+            if (responseCode != HttpURLConnection.HTTP_OK) {
+                throw new java.io.IOException("O servidor não entregou o vídeo (HTTP " + responseCode + "). Nada foi salvo.");
+            }
+
+            String mime = connection.getContentType();
+            String mimeLower = mime == null ? "" : mime.toLowerCase(java.util.Locale.ROOT);
+            if (mimeLower.startsWith("text/")
+                    || mimeLower.contains("html")
+                    || mimeLower.contains("json")
+                    || mimeLower.contains("xml")
+                    || (!mimeLower.isEmpty()
+                        && !mimeLower.startsWith("video/")
+                        && !mimeLower.contains("octet-stream")
+                        && !mimeLower.contains("application/mp4"))) {
+                throw new java.io.IOException("O servidor devolveu texto ou uma página de erro, não um vídeo MP4. Nada foi salvo.");
+            }
+
+            input = new BufferedInputStream(connection.getInputStream());
+            byte[] header = new byte[12];
+            int headerLength = 0;
+            while (headerLength < header.length) {
+                int read = input.read(header, headerLength, header.length - headerLength);
+                if (read < 0) break;
+                headerLength += read;
+            }
+            if (headerLength < 8 || header[4] != 'f' || header[5] != 't'
+                    || header[6] != 'y' || header[7] != 'p') {
+                throw new java.io.IOException("O arquivo recebido não é um MP4 válido. O download foi cancelado e nenhum texto foi salvo como vídeo.");
+            }
+
+            String safeName = requestedName == null ? "" : requestedName;
+            safeName = safeName.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+            safeName = safeName.replaceAll("(?i)\\.[a-z0-9]{2,5}$", "");
+            if (safeName.isEmpty()) safeName = "TikTok_video";
+            safeName = safeName + "_" + UUID.randomUUID().toString().substring(0, 8) + ".mp4";
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Video.Media.DISPLAY_NAME, safeName);
+                values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+                values.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/MEDIABOX");
+                values.put(MediaStore.Video.Media.IS_PENDING, 1);
+                savedUri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
+                if (savedUri == null) {
+                    throw new java.io.IOException("O Android não conseguiu criar o arquivo na pasta Movies.");
+                }
+                output = getContentResolver().openOutputStream(savedUri, "w");
+            } else {
+                File directory = getExternalFilesDir(Environment.DIRECTORY_MOVIES);
+                if (directory == null) throw new java.io.IOException("A pasta de vídeos do aplicativo não está disponível.");
+                if (!directory.exists() && !directory.mkdirs()) {
+                    throw new java.io.IOException("Não foi possível criar a pasta de vídeos.");
+                }
+                legacyFinalFile = new File(directory, safeName);
+                temporaryFile = new File(directory, safeName + ".part");
+                output = new FileOutputStream(temporaryFile);
+            }
+
+            if (output == null) throw new java.io.IOException("Não foi possível abrir o destino do vídeo.");
+            output.write(header, 0, headerLength);
+            long totalBytes = headerLength;
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                if (count == 0) continue;
+                output.write(buffer, 0, count);
+                totalBytes += count;
+            }
+            output.flush();
+            output.close();
+            output = null;
+            input.close();
+            input = null;
+
+            if (totalBytes < 1024) {
+                throw new java.io.IOException("O vídeo recebido está incompleto. Nenhum arquivo foi publicado.");
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues completed = new ContentValues();
+                completed.put(MediaStore.Video.Media.IS_PENDING, 0);
+                if (getContentResolver().update(savedUri, completed, null, null) <= 0) {
+                    throw new java.io.IOException("O Android não conseguiu finalizar o arquivo MP4.");
+                }
+            } else if (!temporaryFile.renameTo(legacyFinalFile)) {
+                throw new java.io.IOException("Não foi possível finalizar o arquivo MP4.");
+            }
+
+            return savedUri != null ? savedUri : Uri.fromFile(legacyFinalFile);
+        } catch (Exception error) {
+            if (savedUri != null) {
+                try { getContentResolver().delete(savedUri, null, null); } catch (Exception ignored) { }
+            }
+            if (temporaryFile != null && temporaryFile.exists()) temporaryFile.delete();
+            if (legacyFinalFile != null && legacyFinalFile.exists()) legacyFinalFile.delete();
+            throw error;
+        } finally {
+            if (output != null) try { output.close(); } catch (Exception ignored) { }
+            if (input != null) try { input.close(); } catch (Exception ignored) { }
+            if (connection != null) connection.disconnect();
+        }
+    }
+
     private void updateDownloadState(JSONObject state) {
         int percent = state.optInt("progresso", 0);
         String message = state.optString("status", "Processando vídeo...");
@@ -3465,35 +3598,50 @@ public class FloatingOverlayService extends Service {
         if (!downloadUrl.isEmpty()) {
             downloadRunning = false;
             handler.removeCallbacks(pollStatus);
-            setBusy(false, "Vídeo pronto. Salvando em Downloads...");
-            try {
-                String finalUrl = downloadUrl.startsWith("http") ? downloadUrl : BASE_URL + downloadUrl;
-                DownloadManager.Request request = new DownloadManager.Request(Uri.parse(finalUrl));
-                String filename = state.optString("arquivo", "mediabox_video.mp4");
-                request.setTitle(filename);
-                request.setDescription("Download concluído pelo servidor MEDIABOX");
-                request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                request.setAllowedOverMetered(true);
-                request.setAllowedOverRoaming(false);
-                request.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_MOVIES, filename);
-                DownloadManager manager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-                if (manager == null) throw new IllegalStateException("Gerenciador de downloads indisponível.");
-                manager.enqueue(request);
-                setStatus("Download enviado para a pasta Downloads. 🟢");
-                NotificationManager notifications =
-                    (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                if (notifications != null) {
-                    Notification.Builder notice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                        ? new Notification.Builder(this, CHANNEL_ID)
-                        : new Notification.Builder(this);
-                    notice.setSmallIcon(android.R.drawable.stat_sys_download_done)
-                        .setContentTitle("MEDIABOX: vídeo pronto")
-                        .setContentText("O arquivo foi enviado para Downloads.")
-                        .setAutoCancel(true);
-                    notifications.notify(NOTIFICATION_ID, notice.build());
+            String finalUrl = downloadUrl.startsWith("http") ? downloadUrl : BASE_URL + downloadUrl;
+            String filename = state.optString("arquivo", "mediabox_video.mp4");
+            if ("tiktok".equalsIgnoreCase(state.optString("plataforma", ""))) {
+                setBusy(true, "Validando o vídeo MP4 do TikTok...");
+                network.execute(() -> {
+                    try {
+                        downloadTikTokMp4(finalUrl, filename);
+                        handler.post(() -> setBusy(false, "🟢 Vídeo MP4 validado e salvo em Movies/MEDIABOX."));
+                    } catch (Exception e) {
+                        String message = e.getMessage() == null
+                            ? "O TikTok não entregou um vídeo MP4 válido. Nada foi salvo."
+                            : e.getMessage();
+                        handler.post(() -> setBusy(false, message));
+                    }
+                });
+            } else {
+                setBusy(false, "Vídeo pronto. Salvando em Downloads...");
+                try {
+                    DownloadManager.Request request = new DownloadManager.Request(Uri.parse(finalUrl));
+                    request.setTitle(filename);
+                    request.setDescription("Download concluído pelo servidor MEDIABOX");
+                    request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                    request.setAllowedOverMetered(true);
+                    request.setAllowedOverRoaming(false);
+                    request.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_MOVIES, filename);
+                    DownloadManager manager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                    if (manager == null) throw new IllegalStateException("Gerenciador de downloads indisponível.");
+                    manager.enqueue(request);
+                    setStatus("Download enviado para a pasta Downloads. 🟢");
+                    NotificationManager notifications =
+                        (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (notifications != null) {
+                        Notification.Builder notice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                            ? new Notification.Builder(this, CHANNEL_ID)
+                            : new Notification.Builder(this);
+                        notice.setSmallIcon(android.R.drawable.stat_sys_download_done)
+                            .setContentTitle("MEDIABOX: vídeo pronto")
+                            .setContentText("O arquivo foi enviado para Downloads.")
+                            .setAutoCancel(true);
+                        notifications.notify(NOTIFICATION_ID, notice.build());
+                    }
+                } catch (Exception e) {
+                    setStatus("Vídeo pronto, mas não foi possível salvar: " + e.getMessage());
                 }
-            } catch (Exception e) {
-                setStatus("Vídeo pronto, mas não foi possível salvar: " + e.getMessage());
             }
         } else {
             downloadRunning = false;
