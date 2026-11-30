@@ -209,6 +209,16 @@ def nome_seguro(nome):
     nome = re.sub(r'[\\/*?:"<>|]', "_", unquote(nome or "video"))
     return re.sub(r"\s+", " ", nome).strip(" .")[:120] or "video"
 
+def arquivo_mp4_valido(caminho):
+    """Confirma que o arquivo é um contêiner MP4 (assinatura ISO-BMFF ftyp)."""
+    try:
+        with open(caminho, "rb") as arquivo:
+            cabecalho = arquivo.read(12)
+        return len(cabecalho) >= 8 and cabecalho[4:8] == b"ftyp"
+    except OSError:
+        return False
+
+
 
 def extrair_kwai(html, pagina):
     """Usa os mesmos métodos do script de Kwai que o Davi enviou."""
@@ -651,6 +661,12 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
         # TikTok: o yt-dlp usa impersonação via curl_cffi quando disponível.
         # Não sobrescrever o User-Agent: ele precisa combinar com a impressão TLS
         # do navegador simulada pelo curl_cffi.
+        # O painel flutuante promete MP4: não permitir fallback para WebM ou outro formato.
+        # Se o TikTok não oferecer MP4, a operação falha com mensagem clara em vez de
+        # entregar um arquivo incompatível com a extensão solicitada.
+        if real == "tiktok" and formato == "mp4":
+            opcoes["format"] = "best[ext=mp4]"
+
 
         # YouTube: mantém os clientes padrão da versão instalada do yt-dlp.
         # Não força perfis antigos nem tenta contornar verificações de acesso.
@@ -683,6 +699,23 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
         duracao_video = info.get("duration") if isinstance(info, dict) else None
         caminho = aplicar_marca_dagua(caminho_original, duracao=duracao_video, posicao=posicao_marca, pos_x=marca_x, pos_y=marca_y, marca_tipo=marca_tipo) if marca_dagua else caminho_original
         detalhe_marca = ("com marca d'água Dias Edits." if marca_tipo == "dias_edits" else "com marca d'água MEDIABOX.") if marca_dagua else "sem marca d'água."
+
+        if real == "tiktok" and formato == "mp4":
+            if not arquivo_mp4_valido(caminho):
+                try:
+                    if os.path.isfile(caminho):
+                        os.remove(caminho)
+                except OSError:
+                    pass
+                raise RuntimeError(
+                    "O TikTok não entregou um vídeo MP4 válido. O arquivo foi descartado; nenhum texto foi salvo como vídeo."
+                )
+            if not caminho.lower().endswith(".mp4"):
+                caminho_mp4 = os.path.splitext(caminho)[0] + ".mp4"
+                if os.path.exists(caminho_mp4):
+                    caminho_mp4 = os.path.splitext(caminho)[0] + "_" + secrets.token_hex(3) + ".mp4"
+                os.replace(caminho, caminho_mp4)
+                caminho = caminho_mp4
         atualizar(
             ativo=False,
             progresso=100,
