@@ -69,6 +69,7 @@ import org.json.JSONObject;
 import org.json.JSONArray;
 
 import java.io.BufferedReader;
+import java.io.BufferedInputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -3607,10 +3608,10 @@ public class FloatingOverlayService extends Service {
                         downloadTikTokMp4(finalUrl, filename);
                         handler.post(() -> setBusy(false, "🟢 Vídeo MP4 validado e salvo em Movies/MEDIABOX."));
                     } catch (Exception e) {
-                        String message = e.getMessage() == null
+                        String downloadError = e.getMessage() == null
                             ? "O TikTok não entregou um vídeo MP4 válido. Nada foi salvo."
                             : e.getMessage();
-                        handler.post(() -> setBusy(false, message));
+                        handler.post(() -> setBusy(false, downloadError));
                     }
                 });
             } else {
