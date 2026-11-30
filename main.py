@@ -218,6 +218,21 @@ def arquivo_mp4_valido(caminho):
     except OSError:
         return False
 
+def garantir_extensao_mp4(caminho):
+    """Acrescenta .mp4 somente quando o conteúdo é MP4 real e o nome não tem a extensão."""
+    if not caminho or not os.path.isfile(caminho):
+        return caminho
+    if not arquivo_mp4_valido(caminho):
+        return caminho
+    if caminho.lower().endswith(".mp4"):
+        return caminho
+    destino = caminho + ".mp4"
+    if os.path.exists(destino):
+        base, _ = os.path.splitext(caminho)
+        destino = base + "_" + secrets.token_hex(3) + ".mp4"
+    os.replace(caminho, destino)
+    return destino
+
 
 
 def extrair_kwai(html, pagina):
@@ -699,6 +714,10 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
         duracao_video = info.get("duration") if isinstance(info, dict) else None
         caminho = aplicar_marca_dagua(caminho_original, duracao=duracao_video, posicao=posicao_marca, pos_x=marca_x, pos_y=marca_y, marca_tipo=marca_tipo) if marca_dagua else caminho_original
         detalhe_marca = ("com marca d'água Dias Edits." if marca_tipo == "dias_edits" else "com marca d'água MEDIABOX.") if marca_dagua else "sem marca d'água."
+
+        # Se o arquivo final for MP4 de verdade, garante a extensão automaticamente.
+        # Não renomeia WebM/HTML/texto para .mp4 só para mudar o nome.
+        caminho = garantir_extensao_mp4(caminho)
 
         if real == "tiktok" and formato == "mp4":
             if not arquivo_mp4_valido(caminho):
