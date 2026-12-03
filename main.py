@@ -3214,6 +3214,11 @@ controlarAtualizacaoAoVivo();
 $("yt").onsubmit=async e=>{e.preventDefault();let o=$("ytout");o.textContent="Pesquisando...";try{let r=await fetch("/search/youtube",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({termo:$("term").value})}),d=await r.json();if(!r.ok)throw Error(d.erro);o.replaceChildren();if(!d.resultados.length){o.textContent="Nenhum resultado encontrado.";return}d.resultados.forEach(x=>{let el=document.createElement("div");el.className="item";let t=document.createElement("div");t.textContent=x.titulo;let s=document.createElement("div");s.className="small";s.textContent=[x.tipo,x.duracao].filter(Boolean).join(" · ");let a=document.createElement("a");a.href=x.url;a.target="_blank";a.rel="noopener";a.textContent="Abrir resultado";let b=document.createElement("button");b.className="secondary";b.textContent="Usar este link";b.onclick=()=>{$("url").value=x.url;$("plat").value="youtube";window.scrollTo({top:0,behavior:"smooth"})};el.append(t,s,a,b);o.append(el)})}catch(x){o.textContent=x.message;mostrarSusto(x.message)}};
 </script></body></html>"""
 
+# Integração modular do MEDIABOX AI Studio.
+import mediabox_ai_ui
+HTML = mediabox_ai_ui.integrate(HTML)
+
+
 @app.get("/manifest.webmanifest")
 def bluevision_manifest():
     from flask import Response
