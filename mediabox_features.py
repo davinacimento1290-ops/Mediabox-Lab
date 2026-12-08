@@ -279,7 +279,7 @@ window.addEventListener('beforeunload',()=>{if(videoUrl)URL.revokeObjectURL(vide
 <style>
 .studio{display:grid;gap:18px}.studio>.card{position:relative;overflow:hidden;border:1px solid #304b70;background:linear-gradient(145deg,rgba(19,31,54,.98),rgba(8,14,27,.98));box-shadow:0 16px 42px #0005}
 .studio h2{display:flex;align-items:center;gap:9px;font-size:19px;letter-spacing:.2px}.studio h2:before{content:"";width:5px;height:22px;border-radius:9px;background:linear-gradient(#70f0e6,#a28cff);display:inline-block}
-.stage{position:relative;width:min(100%,420px);aspect-ratio:9/16;max-height:62vh;margin:14px auto;overflow:hidden;background:#000;border:1px solid #3b5275;border-radius:20px;box-shadow:inset 0 0 35px #0008}.stage video{position:absolute;inset:0;display:block;width:100%;height:100%;max-height:none;object-fit:contain;background:#000;border-radius:0}#preview-bg{z-index:0;filter:blur(22px) brightness(.55);transform:scale(1.12)}#preview{z-index:1}.stage .text-overlay{z-index:3}.stage #empty{position:absolute;z-index:4;inset:0;display:grid;place-items:center;padding:20px;text-align:center;background:#0008}
+.stage{position:relative;width:min(100%,420px);aspect-ratio:9/16;max-height:62vh;margin:14px auto;overflow:hidden;background:#000;border:1px solid #3b5275;border-radius:20px;box-shadow:inset 0 0 35px #0008}.stage video{position:absolute;inset:0;display:block;width:100%;height:100%;max-height:none;object-fit:contain;background:#000;border-radius:0}#preview-bg{z-index:0;filter:blur(22px) brightness(.84);transform:scale(1.12);object-fit:cover}#preview{z-index:1}.stage .text-overlay{z-index:3}.stage #empty{position:absolute;z-index:4;inset:0;display:grid;place-items:center;padding:20px;text-align:center;background:#0008}
 .track{border:1px solid #395274;background:linear-gradient(120deg,#101d32,#0a1221);border-radius:15px;padding:14px;margin:11px 0;box-shadow:0 7px 18px #0003}.trackhead{display:flex;justify-content:space-between;gap:8px;align-items:center}.trackhead b{color:#70f0e6}.track input{margin-bottom:4px}
 .studio input,.studio select{background:#080f1d;border-color:#354b6b}.studio input:focus,.studio select:focus{outline:2px solid #70f0e688;border-color:#70f0e6}
 .controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.controls label,.studio label{font-size:12px;color:#b7c8e0;font-weight:650}.controls input,.controls select{margin-top:6px}
@@ -332,6 +332,9 @@ function updateFormatPreview(){
  video.style.objectFit=mode==='fill'?'cover':'contain';
  videoBg.style.display=mode==='blur'&&videoUrl?'block':'none';
  videoBg.style.objectFit='cover';
+ videoBg.style.filter='blur(22px) brightness(.84) '+cssFilter();
+ if(mode==='blur'&&!video.paused&&videoBg.paused)videoBg.play().catch(()=>{});
+ if(mode!=='blur')videoBg.pause();
 }
 $('formatPreset').addEventListener('change',()=>{$('ratio').value='auto';updateFormatPreview()});
 $('ratio').addEventListener('change',updateFormatPreview);
@@ -485,7 +488,7 @@ $('exportBtn').addEventListener('click',async()=>{
                 temporarios.append(tp)
                 post_filters.append(f"drawtext=textfile='{tp}':fontcolor={cor}:fontsize={tamanho}:x=(w-tw)/2:y={y}:enable='between(t,{t0:.3f},{t1:.3f})':shadowcolor=black@0.8:shadowx=2:shadowy=2")
             nome=secure_filename(request.form.get("nome","mediabox_editado"))[:50] or "mediabox_editado"
-            saida_nome=nome+"_"+str(int(time.time()))+".mp4"; saida=os.path.join(MEDIA,saida_nome)
+            saida_nome=nome+"_"+str(int(time.time()))+"_"+secrets.token_hex(2)+".mp4"; saida=os.path.join(MEDIA,saida_nome)
             entrada=os.path.join(MEDIA,".mb_input_"+secrets.token_hex(5)+extensao); temporarios.append(entrada); upload.save(entrada)
             entrada_size=os.path.getsize(entrada)
             if entrada_size < 1024: raise ValueError("O vídeo enviado está vazio ou incompleto.")
