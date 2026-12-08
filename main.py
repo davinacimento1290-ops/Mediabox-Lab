@@ -959,9 +959,9 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
                     [ffmpeg_bin, "-hide_banner", "-i", caminho_original],
                     capture_output=True, text=True, timeout=20, check=False
                 )
-                metadados_midia = (inspecao.stderr or "") + "\\n" + (inspecao.stdout or "")
-                tem_video = re.search(r"\\bVideo:", metadados_midia, re.IGNORECASE)
-                tem_audio = re.search(r"\\bAudio:", metadados_midia, re.IGNORECASE)
+                metadados_midia = (inspecao.stderr or "") + "\n" + (inspecao.stdout or "")
+                tem_video = re.search(r"\bVideo:", metadados_midia, re.IGNORECASE)
+                tem_audio = re.search(r"\bAudio:", metadados_midia, re.IGNORECASE)
                 if not tem_video or not tem_audio:
                     raise RuntimeError(
                         "O YouTube não forneceu um arquivo final com vídeo e áudio mesclados. "
