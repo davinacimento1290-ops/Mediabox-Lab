@@ -268,7 +268,7 @@ folderInput.addEventListener('change',()=>{
     list.appendChild(btn);
   });
 });
-window.addEventListener('beforeunload',clearLocalPlayers);
+window.addEventListener('beforeunload',()=>{if(videoUrl)URL.revokeObjectURL(videoUrl);if(audioUrl)URL.revokeObjectURL(audioUrl)});
 </script>"""
         return render_template_string(page("Player de música", body), items=items)
 
@@ -367,7 +367,7 @@ videoFile.addEventListener('change',()=>{
  const file=videoFile.files[0];if(!file)return;
  if(videoUrl)URL.revokeObjectURL(videoUrl);
  videoUrl=URL.createObjectURL(file);video.src=videoUrl;videoBg.src=videoUrl;video.load();videoBg.load();$('empty').classList.add('hidden');
- video.onloadedmetadata=()=>{$('durationLabel').textContent=video.duration.toFixed(1)+'s';$('trimStart').max=video.duration;$('trimEnd').max=video.duration;$('trimEnd').value=video.duration.toFixed(1);$('trimStart').value=0;if($('ratio').value==='auto'&&$('formatPreset').value==='shorts'&&video.videoWidth>video.videoHeight){$('formatPreset').value='youtube'}updateFormatPreview()};
+ video.onloadedmetadata=()=>{$('durationLabel').textContent=video.duration.toFixed(1)+'s';$('trimStart').max=video.duration;$('trimEnd').max=video.duration;$('trimEnd').value=video.duration.toFixed(1);$('trimStart').value=0;updateFormatPreview()};
  updateFormatPreview();updatePreview();renderTextPreview();
 });
 video.addEventListener('timeupdate',renderTextPreview);
