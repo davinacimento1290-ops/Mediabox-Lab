@@ -43,6 +43,28 @@ class VideoFormatTests(unittest.TestCase):
         profile = resolve_format("instagram_feed", "1:1", "fit", "720")
         self.assertEqual((profile.width, profile.height), (720, 720))
 
+
+    def test_ffmpeg_accepts_each_framing_graph(self):
+        import shutil
+        import subprocess
+
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("FFmpeg is not installed in this runner.")
+        for mode in ("fit", "blur", "fill"):
+            with self.subTest(mode=mode):
+                profile = resolve_format("shorts", "auto", mode, "480")
+                graph = build_filter_complex(profile, ["eq=contrast=1.0"])
+                command = [
+                    ffmpeg, "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=0.2",
+                    "-filter_complex_threads", "1",
+                    "-filter_complex", graph, "-map", "[vout]",
+                    "-frames:v", "1", "-f", "null", "-"
+                ]
+                result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_invalid_preset_or_framing_is_rejected(self):
         with self.assertRaises(ValueError):
             resolve_format("unknown", "auto", "fit", "1080")
