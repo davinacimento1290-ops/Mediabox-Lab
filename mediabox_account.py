@@ -152,7 +152,10 @@ class MediaboxAccountAuth:
                    VALUES(?,?,?,?,?,?)""",
                 (session_hash, token, int(user["id"]), str(user["email"]), expires_at, time.time()),
             )
-        session.clear()
+        session.pop("mediabox_account_session", None)
+        session.pop("mediabox_autenticado", None)
+        session.pop("mediabox_usuario", None)
+        session.pop("mediabox_account_csrf", None)
         session.permanent = True
         session["mediabox_account_session"] = session_id
         session["mediabox_autenticado"] = True
