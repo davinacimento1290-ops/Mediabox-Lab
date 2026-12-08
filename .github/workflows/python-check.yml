@@ -1,0 +1,25 @@
+name: Mediabox Python checks
+
+on:
+  push:
+    branches:
+      - feature/mediabox-api-center-auth
+  pull_request:
+    branches:
+      - feature/mediabox-ai-api-center
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile Python sources
+        run: python -m compileall -q .
