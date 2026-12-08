@@ -561,7 +561,7 @@ $('exportBtn').addEventListener('click',async()=>{
                         detalhe=" ".join(erros)[-700:]
                         raise RuntimeError("FFmpeg retornou código "+str(codigo)+((": "+detalhe) if detalhe else "."))
                     if not os.path.isfile(saida) or os.path.getsize(saida)<1024: raise RuntimeError("O arquivo exportado não passou na verificação.")
-                    EXPORT_JOBS[job_id]={"status":"done","mensagem":"Vídeo pronto!","progresso":100,"nome":saida_nome,"url":"/extras/media/"+quote(saida_nome)}
+                    EXPORT_JOBS[job_id]={"status":"done","mensagem":"Vídeo pronto!","progresso":100,"nome":saida_nome,"url":"/editor-video/arquivo/"+quote(saida_nome)}
                 except subprocess.TimeoutExpired:
                     EXPORT_JOBS[job_id]={"status":"error","mensagem":"A exportação passou de 15 minutos. Tente um vídeo menor ou qualidade inferior."}
                 except Exception as exc:
@@ -594,6 +594,13 @@ $('exportBtn').addEventListener('click',async()=>{
         job=EXPORT_JOBS.get(job_id)
         if not job: return jsonify({"erro":"Exportação não encontrada. Inicie novamente."}),404
         return jsonify(job)
+
+    @app.get("/editor-video/arquivo/<path:name>")
+    def editor_video_arquivo(name):
+        safe=safe_media_name(name)
+        if not safe:
+            return jsonify({"erro":"Arquivo exportado não encontrado."}),404
+        return send_from_directory(MEDIA,safe,as_attachment=True,download_name=safe,conditional=True)
 
     @app.route("/clima", methods=["GET", "POST"])
     def clima():
@@ -1195,3 +1202,33 @@ updateLabels();
         if not job:
             return jsonify({"status": "error", "mensagem": "Exportação não encontrada. Envie o áudio novamente."}), 404
         return jsonify(job)
+
+def register_video_editor(app, base_dir, media_dir, logger):
+    """Registra somente as rotas do editor, sem duplicar as ferramentas já existentes no app principal."""
+    class EditorRouteProxy:
+        def __init__(self, target):
+            self.target = target
+
+        @staticmethod
+        def allowed(rule):
+            return rule == "/editor-video" or rule.startswith("/editor-video/")
+
+        def get(self, rule, *args, **kwargs):
+            if self.allowed(rule):
+                return self.target.get(rule, *args, **kwargs)
+            return lambda view: view
+
+        def post(self, rule, *args, **kwargs):
+            if self.allowed(rule):
+                return self.target.post(rule, *args, **kwargs)
+            return lambda view: view
+
+        def route(self, rule, *args, **kwargs):
+            if self.allowed(rule):
+                return self.target.route(rule, *args, **kwargs)
+            return lambda view: view
+
+        def after_request(self, callback):
+            return callback
+
+    register_features(EditorRouteProxy(app), base_dir, media_dir, logger)
