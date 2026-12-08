@@ -18,6 +18,51 @@ instalar("requests", "requests")
 
 import requests
 import yt_dlp
+
+# Diagnóstico privado do IP público de saída do servidor (não é o IP do celular).
+_IP_SAIDA_CACHE = {"valor": None, "verificado_em": 0.0}
+_IP_SAIDA_LOCK = threading.Lock()
+
+def diagnosticar_ip_saida(forcar=False):
+    """Consulta o IP público de saída do processo e mantém o resultado apenas nos logs."""
+    agora = time.time()
+    with _IP_SAIDA_LOCK:
+        if (
+            not forcar
+            and _IP_SAIDA_CACHE["valor"]
+            and agora - _IP_SAIDA_CACHE["verificado_em"] < 900
+        ):
+            return _IP_SAIDA_CACHE["valor"]
+
+        endpoints = (
+            "https://api.ipify.org",
+            "https://ifconfig.me/ip",
+        )
+        for endpoint in endpoints:
+            try:
+                resposta = requests.get(
+                    endpoint,
+                    headers={"Accept": "text/plain", "User-Agent": "MEDIABOX-egress-diagnostic/1.0"},
+                    timeout=5,
+                )
+                resposta.raise_for_status()
+                candidato = resposta.text.strip()
+                endereco = ipaddress.ip_address(candidato)
+                if endereco.is_global:
+                    _IP_SAIDA_CACHE.update(valor=str(endereco), verificado_em=agora)
+                    log.info(
+                        "Diagnóstico de rede: IP público de saída observado pelo MEDIABOX: %s",
+                        endereco,
+                    )
+                    return str(endereco)
+            except (requests.RequestException, ValueError) as erro:
+                log.warning("Diagnóstico de IP de saída indisponível em %s: %s", endpoint, erro)
+
+        log.warning(
+            "Diagnóstico de IP de saída inconclusivo; não foi possível consultar um serviço externo."
+        )
+        _IP_SAIDA_CACHE.update(valor=None, verificado_em=agora)
+        return None
 import imageio_ffmpeg
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask import Flask, request, jsonify, render_template_string, session, redirect, url_for, send_from_directory, Response, stream_with_context
@@ -801,6 +846,9 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
         # A seleção do cliente não substitui autenticação nem remove verificações
         # de acesso que o YouTube eventualmente exigir.
         if real == "youtube":
+            # Registra somente nos logs internos o IP de saída do Railway.
+            # Esse endereço não é o IP privado/público do aparelho do usuário.
+            diagnosticar_ip_saida()
             opcoes["extractor_args"] = {
                 "youtube": {"player_client": ["android_vr"]}
             }
