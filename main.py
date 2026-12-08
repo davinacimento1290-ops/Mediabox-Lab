@@ -805,6 +805,22 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
             opcoes["socket_timeout"] = 30
             opcoes["retries"] = 5
             opcoes["fragment_retries"] = 5
+
+            # Diagnóstico explícito do runtime exigido pelo extrator atual do YouTube.
+            # O yt-dlp usa Deno para executar os componentes EJS oficiais.
+            deno_bin = shutil.which("deno")
+            if deno_bin:
+                try:
+                    deno_version = subprocess.run(
+                        [deno_bin, "--version"],
+                        capture_output=True, text=True, timeout=5, check=True
+                    ).stdout.splitlines()[0]
+                    log.info("Runtime JavaScript do YouTube disponível: %s (%s)", deno_version, deno_bin)
+                except Exception as erro_deno:
+                    log.warning("Deno foi localizado, mas não pôde ser validado: %s", erro_deno)
+            else:
+                log.warning("Runtime JavaScript Deno não encontrado; suporte do YouTube pode ficar limitado.")
+
             if formato == "mp4":
                 opcoes["format"] = "best"
 
