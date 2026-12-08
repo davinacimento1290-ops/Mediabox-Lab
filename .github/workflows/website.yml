@@ -5,6 +5,7 @@ name: MEDIABOX-Lab — Build do site
   push:
     branches:
       - main
+      - feature/mediabox-ai-api-center
     paths:
       - '**.py'
       - 'requirements.txt'
@@ -61,6 +62,7 @@ jobs:
               ("/", 200),
               ("/matematica", 200),
               ("/status", 200),
+              ("/editor-video", 200),
           ]
 
           for path, expected in checks:
@@ -69,8 +71,16 @@ jobs:
                   f"{path}: esperado {expected}, recebido {response.status_code}"
               )
               print(f"OK {path}: HTTP {response.status_code}")
+              if path == "/editor-video":
+                  page = response.get_data(as_text=True)
+                  for feature in ("YouTube Shorts", "Instagram Reels", "TikTok", "feed4x5", "enquadramento", "targetInfo"):
+                      assert feature in page, f"Editor sem recurso esperado: {feature}"
+                  print("OK editor: presets, enquadramento e seletor de resolução")
 
-          print("Inicialização e rotas essenciais validadas.")
+          home = client.get("/").get_data(as_text=True)
+          assert "Abrir MEDIABOX Studio" in home, "Atalho do editor ausente na página principal"
+          print("OK navegação: atalho do MEDIABOX Studio presente")
+          print("Inicialização, rotas e editor validados.")
           PY
 
       - name: Preparar pacote do site
