@@ -4291,6 +4291,10 @@ def search_instagram_route():
         log.exception("Erro na consulta do Instagram")
         return jsonify({"erro": str(e)}), 500
 
+# MEDIABOX TERMINAL PRO: editor, workspaces, files, dependencies and isolated execution API.
+import terminal_pro
+terminal_pro.register(app)
+
 if __name__ == "__main__":
     print("=" * 42)
     print(APP_NAME)
