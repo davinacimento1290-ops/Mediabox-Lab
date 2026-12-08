@@ -797,9 +797,13 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
         # Não sobrescrever o User-Agent: ele precisa combinar com a impressão TLS
         # do navegador simulada pelo curl_cffi.
 
-        # YouTube: mantém os clientes padrão da versão instalada do yt-dlp.
-        # Não força perfis antigos nem tenta contornar verificações de acesso.
+        # YouTube: usa o mesmo cliente que o usuário validou no Pydroid.
+        # A seleção do cliente não substitui autenticação nem remove verificações
+        # de acesso que o YouTube eventualmente exigir.
         if real == "youtube":
+            opcoes["extractor_args"] = {
+                "youtube": {"player_client": ["android_vr"]}
+            }
             logger_youtube = YouTubeLogCapture(log)
             opcoes["logger"] = logger_youtube
             opcoes["socket_timeout"] = 30
