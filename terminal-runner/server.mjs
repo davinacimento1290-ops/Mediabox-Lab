@@ -12,6 +12,8 @@ const INSTALL_TIMEOUT_SEC = 120;
 const MAX_CONCURRENT_RUNS = 3;
 let activeRuns = 0;
 
+const pythonTemplate = Sandbox.template().withPackages("python3", "python3-pip");
+
 function send(res, status, payload) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
@@ -69,12 +71,8 @@ function validateInput(body) {
 
 async function executePython({ code, packages }) {
   let sandbox;
-  let stdout = "";
-  let stderr = "";
-  const append = (current, chunk) => (current + String(chunk)).slice(-48_000);
-
   try {
-    sandbox = await Sandbox.create({
+    sandbox = await Sandbox.create(pythonTemplate, {
       networkIsolation: "ISOLATED",
       idleTimeoutMinutes: 1
     });
@@ -90,30 +88,27 @@ async function executePython({ code, packages }) {
       const install = await sandbox.exec(
         "python3 -m pip install --disable-pip-version-check --no-input --target /workspace/packages " +
           packages.map((name) => "'" + name + "'").join(" "),
-        {
-          timeoutSec: INSTALL_TIMEOUT_SEC,
-          onStdout: (chunk) => { stdout = append(stdout, chunk); },
-          onStderr: (chunk) => { stderr = append(stderr, chunk); }
-        }
+        { timeoutSec: INSTALL_TIMEOUT_SEC, ephemeral: true }
       );
-      if (install.exitCode !== 0) {
+      if (install.exitCode !== 0 || install.timedOut) {
         return {
           ok: false, phase: "pip", exitCode: install.exitCode,
-          stdout: append(stdout, install.stdout), stderr: append(stderr, install.stderr),
-          timedOut: Boolean(install.timedOut)
+          stdout: String(install.stdout || "").slice(-48_000),
+          stderr: String(install.stderr || "").slice(-48_000),
+          timedOut: Boolean(install.timedOut), truncated: Boolean(install.truncated)
         };
       }
     }
 
     const result = await sandbox.exec("python3 -I /workspace/runner.py", {
       timeoutSec: EXEC_TIMEOUT_SEC,
-      onStdout: (chunk) => { stdout = append(stdout, chunk); },
-      onStderr: (chunk) => { stderr = append(stderr, chunk); }
+      ephemeral: true
     });
     return {
       ok: result.exitCode === 0 && !result.timedOut,
       phase: "execute", exitCode: result.exitCode,
-      stdout: append(stdout, result.stdout), stderr: append(stderr, result.stderr),
+      stdout: String(result.stdout || "").slice(-48_000),
+      stderr: String(result.stderr || "").slice(-48_000),
       timedOut: Boolean(result.timedOut), truncated: Boolean(result.truncated)
     };
   } finally {
