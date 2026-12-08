@@ -194,7 +194,9 @@ fila_current_id = None
 MAX_FILA_BATCH = 20
 MAX_FILA_TOTAL = 50
 FORMATOS = {
-    "mp4": "best[ext=mp4]/best",
+    # Prioriza MP4 + M4A separados e permite fallback para outros codecs.
+    # O yt-dlp fará a mesclagem em MP4 usando o FFmpeg configurado abaixo.
+    "mp4": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best",
     "melhor": "bestvideo+bestaudio/best",
     "menor": "worst[ext=mp4]/worst"
 }
@@ -877,9 +879,12 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
             registrar_evento(usuario, "download", os.path.basename(caminho), real, "sucesso")
             mediabox_achievements_preview_record(usuario, "download")
             return
+        ffmpeg_bin = imageio_ffmpeg.get_ffmpeg_exe()
         opcoes = {
             "format": FORMATOS[formato],
             "outtmpl": os.path.join(PASTA, "%(title).100s_%(id)s.%(ext)s"),
+            "ffmpeg_location": ffmpeg_bin,
+            "merge_output_format": "mp4",
             "noplaylist": True, "retries": 5, "fragment_retries": 5,
             "socket_timeout": 30, "continuedl": True, "overwrites": False,
             "progress_hooks": [hook], "quiet": True, "logger": log
@@ -895,9 +900,9 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
             # Registra somente nos logs internos o IP de saída do Railway.
             # Esse endereço não é o IP privado/público do aparelho do usuário.
             diagnosticar_ip_saida()
-            opcoes["extractor_args"] = {
-                "youtube": {"player_client": ["android_vr"]}
-            }
+            # Deixa o yt-dlp escolher os clientes oficiais disponíveis.
+            # Não fixa android_vr: esse cliente pode exigir GVS PO Token e
+            # restringir formatos que funcionam em outros clientes.
             logger_youtube = YouTubeLogCapture(log)
             opcoes["logger"] = logger_youtube
             opcoes["socket_timeout"] = 30
@@ -920,8 +925,7 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
             else:
                 log.warning("Runtime JavaScript Deno não encontrado; suporte do YouTube pode ficar limitado.")
 
-            if formato == "mp4":
-                opcoes["format"] = "best"
+
 
         atualizar(status=f"Conectando ao {real}...")
         with yt_dlp.YoutubeDL(opcoes) as ydl:
@@ -933,16 +937,39 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
                 info = next((item for item in info["entries"] if item), None)
             if not isinstance(info, dict):
                 raise RuntimeError("A plataforma não retornou metadados de um vídeo para download.")
+            # Após o FFmpegPostProcessor, info["filepath"] aponta para o
+            # arquivo final mesclado. Priorize-o: requested_downloads pode
+            # conter apenas os arquivos temporários de vídeo/áudio separados.
             candidatos = [info.get("filepath"), info.get("_filename")]
-            for item in info.get("requested_downloads") or []:
-                candidatos.insert(0, item.get("filepath"))
             candidatos.append(ydl.prepare_filename(info))
+            for item in info.get("requested_downloads") or []:
+                candidatos.append(item.get("filepath"))
         caminho_original = next(
             (p for p in candidatos if p and os.path.isfile(p)),
             None
         )
         if not caminho_original:
             raise RuntimeError("O download terminou, mas o arquivo de vídeo não foi localizado.")
+
+        # Confirma que o arquivo final contém vídeo e áudio. Isso evita marcar
+        # como concluído um download que deixou apenas uma das faixas.
+        if real == "youtube":
+            try:
+                inspecao = subprocess.run(
+                    [ffmpeg_bin, "-hide_banner", "-i", caminho_original],
+                    capture_output=True, text=True, timeout=20, check=False
+                )
+                metadados_midia = (inspecao.stderr or "") + "\\n" + (inspecao.stdout or "")
+                tem_video = re.search(r"\\bVideo:", metadados_midia, re.IGNORECASE)
+                tem_audio = re.search(r"\\bAudio:", metadados_midia, re.IGNORECASE)
+                if not tem_video or not tem_audio:
+                    raise RuntimeError(
+                        "O YouTube não forneceu um arquivo final com vídeo e áudio mesclados. "
+                        "O download não será marcado como concluído."
+                    )
+            except subprocess.TimeoutExpired as erro_ffmpeg:
+                raise RuntimeError("A verificação do arquivo final excedeu 20 segundos.") from erro_ffmpeg
+
         duracao_video = info.get("duration") if isinstance(info, dict) else None
         caminho = aplicar_marca_dagua(caminho_original, duracao=duracao_video, posicao=posicao_marca, pos_x=marca_x, pos_y=marca_y, marca_tipo=marca_tipo) if marca_dagua else caminho_original
         caminho = formatar_video_social(caminho, proporcao, enquadramento)
