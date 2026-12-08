@@ -271,7 +271,7 @@ window.addEventListener('beforeunload',clearLocalPlayers);
 <style>
 .studio{display:grid;gap:18px}.studio>.card{position:relative;overflow:hidden;border:1px solid #304b70;background:linear-gradient(145deg,rgba(19,31,54,.98),rgba(8,14,27,.98));box-shadow:0 16px 42px #0005}
 .studio h2{display:flex;align-items:center;gap:9px;font-size:19px;letter-spacing:.2px}.studio h2:before{content:"";width:5px;height:22px;border-radius:9px;background:linear-gradient(#70f0e6,#a28cff);display:inline-block}
-.stage{position:relative;background:radial-gradient(ellipse at center,#1b2940,#03060d 70%);border:1px solid #3b5275;border-radius:20px;padding:12px;box-shadow:inset 0 0 35px #0008}.stage video{display:block;width:100%;max-height:52vh;object-fit:contain;background:#000;border-radius:13px}
+.stage{position:relative;width:min(100%,420px);aspect-ratio:9/16;max-height:62vh;margin:14px auto;overflow:hidden;background:#000;border:1px solid #3b5275;border-radius:20px;box-shadow:inset 0 0 35px #0008}.stage video{position:absolute;inset:0;display:block;width:100%;height:100%;max-height:none;object-fit:contain;background:#000;border-radius:0}#preview-bg{z-index:0;filter:blur(22px) brightness(.55);transform:scale(1.12)}#preview{z-index:1}.stage .text-overlay{z-index:3}.stage #empty{position:absolute;z-index:4;inset:0;display:grid;place-items:center;padding:20px;text-align:center;background:#0008}
 .track{border:1px solid #395274;background:linear-gradient(120deg,#101d32,#0a1221);border-radius:15px;padding:14px;margin:11px 0;box-shadow:0 7px 18px #0003}.trackhead{display:flex;justify-content:space-between;gap:8px;align-items:center}.trackhead b{color:#70f0e6}.track input{margin-bottom:4px}
 .studio input,.studio select{background:#080f1d;border-color:#354b6b}.studio input:focus,.studio select:focus{outline:2px solid #70f0e688;border-color:#70f0e6}
 .controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.controls label,.studio label{font-size:12px;color:#b7c8e0;font-weight:650}.controls input,.controls select{margin-top:6px}
@@ -285,12 +285,12 @@ window.addEventListener('beforeunload',clearLocalPlayers);
 <section class="card">
 <h2>1. Seu projeto</h2>
 <label>Importar vídeo (MP4, MOV, WebM)</label><input id="videoFile" type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm">
-<div class="stage"><video id="preview" controls playsinline preload="metadata"></video><div id="textOverlay" class="text-overlay"></div><div id="empty" class="muted">Escolha um vídeo para começar a editar.</div></div>
+<div class="stage" id="previewStage"><video id="preview-bg" muted playsinline preload="metadata"></video><video id="preview" controls playsinline preload="metadata"></video><div id="textOverlay" class="text-overlay"></div><div id="empty" class="muted">Escolha um vídeo para começar a editar.</div></div>
 <div class="timeline"><div class="trackhead"><b>LINHA DO TEMPO</b><span class="pill" id="durationLabel">00:00</span></div><div class="bar"></div><div class="controls"><label>Início (segundos)<input id="trimStart" type="number" min="0" step="0.1" value="0"></label><label>Fim (segundos)<input id="trimEnd" type="number" min="0" step="0.1" value="0"></label></div><p class="small">Defina o trecho que deseja exportar. O vídeo original não será alterado.</p></div>
 </section>
 <section class="card">
 <h2>2. Filtros e ajustes</h2>
-<div class="controls"><label>Filtro<select id="filter"><option value="none">Original</option><option value="cinema">Cinema</option><option value="bw">Preto e branco</option><option value="vintage">Vintage</option><option value="warm">Quente</option><option value="cool">Frio</option><option value="sepia">Sépia</option></select></label><label>Proporção<select id="ratio"><option value="original">Original</option><option value="9:16">Vertical 9:16</option><option value="1:1">Quadrado 1:1</option><option value="16:9">Paisagem 16:9</option></select></label><label>Brilho <span id="brightVal">100%</span><input id="brightness" type="range" min="50" max="160" value="100"></label><label>Contraste <span id="contrastVal">100%</span><input id="contrast" type="range" min="50" max="180" value="100"></label><label>Saturação <span id="satVal">100%</span><input id="saturation" type="range" min="0" max="200" value="100"></label><label>Velocidade<select id="speed"><option value="1">1x normal</option><option value="0.5">0,5x</option><option value="0.75">0,75x</option><option value="1.25">1,25x</option><option value="1.5">1,5x</option><option value="2">2x</option></select></label></div>
+<div class="controls"><label>Plataforma<select id="formatPreset"><option value="shorts">YouTube Shorts · 9:16</option><option value="reels">Instagram Reels · 9:16</option><option value="tiktok">TikTok · 9:16</option><option value="instagram_feed">Instagram Feed · 4:5</option><option value="instagram_square">Instagram Feed · 1:1</option><option value="youtube">YouTube · 16:9</option></select></label><label>Proporção de saída<select id="ratio"><option value="auto">Padrão da plataforma</option><option value="9:16">Vertical 9:16</option><option value="4:5">Feed 4:5</option><option value="1:1">Quadrado 1:1</option><option value="16:9">Paisagem 16:9</option></select></label><label>Enquadramento<select id="fitMode"><option value="fit">Vídeo inteiro · sem cortes</option><option value="blur">Fundo desfocado · vídeo inteiro</option><option value="fill">Preencher · cortar laterais</option></select></label><label>Filtro<select id="filter"><option value="none">Original</option><option value="cinema">Cinema</option><option value="bw">Preto e branco</option><option value="vintage">Vintage</option><option value="warm">Quente</option><option value="cool">Frio</option><option value="sepia">Sépia</option></select></label><label>Brilho <span id="brightVal">100%</span><input id="brightness" type="range" min="50" max="160" value="100"></label><label>Contraste <span id="contrastVal">100%</span><input id="contrast" type="range" min="50" max="180" value="100"></label><label>Saturação <span id="satVal">100%</span><input id="saturation" type="range" min="0" max="200" value="100"></label><label>Velocidade<select id="speed"><option value="1">1x normal</option><option value="0.5">0,5x</option><option value="0.75">0,75x</option><option value="1.25">1,25x</option><option value="1.5">1,5x</option><option value="2">2x</option></select></label></div>
 </section>
 <section class="card">
 <div class="trackhead"><h2>3. Camadas de texto</h2><button class="smallbtn" type="button" id="addText">＋ Adicionar texto</button></div>
@@ -305,7 +305,7 @@ window.addEventListener('beforeunload',clearLocalPlayers);
 </section>
 <section class="card">
 <h2>5. Exportar projeto</h2>
-<div class="controls"><label>Qualidade<select id="quality"><option value="720">HD 720p</option><option value="1080">Full HD 1080p</option><option value="480">SD 480p</option></select></label><label>Nome do vídeo<input id="outputName" maxlength="60" value="mediabox_editado"></label></div>
+<div class="controls"><label>Qualidade<select id="quality"><option value="1080" selected>Full HD 1080p</option><option value="720">HD 720p</option><option value="480">SD 480p</option></select></label><label>Nome do vídeo<input id="outputName" maxlength="60" value="mediabox_editado"></label></div>
 <button type="button" id="exportBtn">🚀 Exportar vídeo MP4</button>
 <p id="exportStatus" class="status">Pronto para editar.</p>
 <div id="downloadResult"></div>
@@ -313,13 +313,30 @@ window.addEventListener('beforeunload',clearLocalPlayers);
 </div>
 <script>
 const $=id=>document.getElementById(id);
-const video=$('preview'),videoFile=$('videoFile'),tracks=$('textTracks');
+const video=$('preview'),videoBg=$('preview-bg'),videoFile=$('videoFile'),tracks=$('textTracks');
 let videoUrl=null,audioUrl=null,layerCount=0;
+const ratioMap={'9:16':'9 / 16','4:5':'4 / 5','1:1':'1 / 1','16:9':'16 / 9'};
+const presetRatios={shorts:'9:16',reels:'9:16',tiktok:'9:16',instagram_feed:'4:5',instagram_square:'1:1',youtube:'16:9'};
+function selectedRatio(){const chosen=$('ratio').value;return chosen==='auto'?presetRatios[$('formatPreset').value]||'9:16':chosen}
+function updateFormatPreview(){
+ const ratio=selectedRatio(),mode=$('fitMode').value,stage=$('previewStage');
+ stage.style.aspectRatio=ratioMap[ratio]||'9 / 16';
+ video.style.objectFit=mode==='fill'?'cover':'contain';
+ videoBg.style.display=mode==='blur'&&videoUrl?'block':'none';
+ videoBg.style.objectFit='cover';
+}
+$('formatPreset').addEventListener('change',()=>{$('ratio').value='auto';updateFormatPreview()});
+$('ratio').addEventListener('change',updateFormatPreview);
+$('fitMode').addEventListener('change',updateFormatPreview);
 const filters={
  none:'none',cinema:'contrast(1.18) saturate(1.2) brightness(.94)',bw:'grayscale(1) contrast(1.12)',vintage:'sepia(.48) contrast(1.08) saturate(.82)',warm:'saturate(1.2) sepia(.16)',cool:'saturate(1.08) hue-rotate(12deg)',sepia:'sepia(1)'
 };
 function cssFilter(){return filters[$('filter').value]+' brightness('+(+$('brightness').value/100)+') contrast('+(+$('contrast').value/100)+') saturate('+(+$('saturation').value/100)+')'}
-function updatePreview(){video.style.filter=cssFilter();video.playbackRate=+$('speed').value;renderTextPreview()}
+function updatePreview(){video.style.filter=cssFilter();video.playbackRate=+$('speed').value;videoBg.playbackRate=video.playbackRate;updateFormatPreview();renderTextPreview()}
+video.addEventListener('play',()=>{if($('fitMode').value==='blur')videoBg.play().catch(()=>{})});
+video.addEventListener('pause',()=>videoBg.pause());
+video.addEventListener('timeupdate',()=>{if($('fitMode').value==='blur'&&videoBg.readyState>=2&&Math.abs(videoBg.currentTime-video.currentTime)>.18){try{videoBg.currentTime=video.currentTime}catch(_){}}});
+video.addEventListener('seeked',()=>{if(videoBg.readyState>=2){try{videoBg.currentTime=video.currentTime}catch(_){}}});
 function renderTextPreview(){
  const overlay=$('textOverlay');overlay.replaceChildren();
  const now=video.currentTime||0;
@@ -341,9 +358,9 @@ function renderTextPreview(){
 videoFile.addEventListener('change',()=>{
  const file=videoFile.files[0];if(!file)return;
  if(videoUrl)URL.revokeObjectURL(videoUrl);
- videoUrl=URL.createObjectURL(file);video.src=videoUrl;$('empty').classList.add('hidden');
- video.onloadedmetadata=()=>{$('durationLabel').textContent=video.duration.toFixed(1)+'s';$('trimStart').max=video.duration;$('trimEnd').max=video.duration;$('trimEnd').value=video.duration.toFixed(1);$('trimStart').value=0};
- updatePreview();renderTextPreview();
+ videoUrl=URL.createObjectURL(file);video.src=videoUrl;videoBg.src=videoUrl;video.load();videoBg.load();$('empty').classList.add('hidden');
+ video.onloadedmetadata=()=>{$('durationLabel').textContent=video.duration.toFixed(1)+'s';$('trimStart').max=video.duration;$('trimEnd').max=video.duration;$('trimEnd').value=video.duration.toFixed(1);$('trimStart').value=0;if($('ratio').value==='auto'&&$('formatPreset').value==='shorts'&&video.videoWidth>video.videoHeight){$('formatPreset').value='youtube'}updateFormatPreview()};
+ updateFormatPreview();updatePreview();renderTextPreview();
 });
 video.addEventListener('timeupdate',renderTextPreview);
 ['filter','brightness','contrast','saturation','speed'].forEach(id=>$(id).addEventListener('input',()=>{
@@ -369,7 +386,7 @@ $('exportBtn').addEventListener('click',async()=>{
  const btn=$('exportBtn');btn.disabled=true;btn.textContent='⏳ Enviando projeto...';$('downloadResult').replaceChildren();$('exportStatus').textContent='Enviando vídeo para o editor...';
  try{
   const data=new FormData();data.append('video',file,file.name);data.append('inicio',start);data.append('fim',end);
-  data.append('filtro',$('filter').value);data.append('brilho',$('brightness').value);data.append('contraste',$('contrast').value);data.append('saturacao',$('saturation').value);data.append('velocidade',$('speed').value);data.append('proporcao',$('ratio').value);data.append('qualidade',$('quality').value);data.append('nome',$('outputName').value);
+  data.append('filtro',$('filter').value);data.append('brilho',$('brightness').value);data.append('contraste',$('contrast').value);data.append('saturacao',$('saturation').value);data.append('velocidade',$('speed').value);data.append('preset',$('formatPreset').value);data.append('proporcao',$('ratio').value);data.append('enquadramento',$('fitMode').value);data.append('qualidade',$('quality').value);data.append('nome',$('outputName').value);
   const layers=[...tracks.querySelectorAll('.track')].map(t=>({text:t.querySelector('.txt').value,color:t.querySelector('.color').value,size:t.querySelector('.size').value,start:t.querySelector('.from').value,end:t.querySelector('.to').value,pos:t.querySelector('.pos').value})).filter(x=>x.text.trim());
   data.append('camadas',JSON.stringify(layers));const audio=$('audioFile').files[0];if(audio)data.append('audio',audio,audio.name);data.append('volume',$('volume').value);
   const response=await fetch('/editor-video/exportar',{method:'POST',body:data});const raw=await response.text();let result;
