@@ -116,6 +116,10 @@ mediabox_achievements_preview.register(
 )
 mediabox_achievements_preview_record = app.extensions["mediabox_achievement_record"]
 
+# MEDIABOX Studio: editor de vídeo com presets para Shorts, Reels, TikTok e YouTube.
+import mediabox_features
+mediabox_features.register_features(app, BASE_DIR, PASTA, log)
+
 @app.before_request
 def preparar_sessao_publica():
     # O aplicativo abre diretamente; a área administrativa continua protegida
