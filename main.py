@@ -668,6 +668,52 @@ class YouTubeLogCapture:
         self.logger_base.error(str(mensagem))
 
 
+# Controle global por processo: serializa downloads e respeita bloqueios temporários.
+_YOUTUBE_LOCK = threading.Lock()
+_YOUTUBE_COOLDOWN_ATE = 0.0
+_YOUTUBE_FALHAS_429 = 0
+_YOUTUBE_COOLDOWN_LOCK = threading.Lock()
+
+def extrair_youtube_com_controle(ydl, url, logger_capture):
+    global _YOUTUBE_COOLDOWN_ATE, _YOUTUBE_FALHAS_429
+    if not _YOUTUBE_LOCK.acquire(blocking=False):
+        raise RuntimeError("MEDIABOX_YOUTUBE_BUSY: já existe um download do YouTube em andamento. Aguarde.")
+    try:
+        with _YOUTUBE_COOLDOWN_LOCK:
+            restante = max(0, int(_YOUTUBE_COOLDOWN_ATE - time.monotonic()))
+        if restante:
+            raise RuntimeError(
+                "MEDIABOX_YOUTUBE_COOLDOWN: o YouTube limitou temporariamente o servidor. "
+                f"Aguarde aproximadamente {restante} segundos antes de tentar novamente."
+            )
+        try:
+            resultado = ydl.extract_info(url, download=True)
+        except Exception as erro:
+            texto = str(erro).lower()
+            bloqueio_429 = logger_capture.rate_limited or "429" in texto or "too many requests" in texto
+            verificacao = any(t in texto for t in (
+                "sign in to confirm", "not a bot", "confirm you're not a bot"
+            ))
+            if bloqueio_429:
+                with _YOUTUBE_COOLDOWN_LOCK:
+                    _YOUTUBE_FALHAS_429 = min(_YOUTUBE_FALHAS_429 + 1, 4)
+                    espera = min(90 * (2 ** (_YOUTUBE_FALHAS_429 - 1)), 900)
+                    _YOUTUBE_COOLDOWN_ATE = time.monotonic() + espera
+                log.warning("YouTube HTTP 429: pausa global de %s segundos aplicada.", espera)
+            elif verificacao:
+                with _YOUTUBE_COOLDOWN_LOCK:
+                    _YOUTUBE_COOLDOWN_ATE = time.monotonic() + 300
+                log.warning("YouTube exigiu verificação de acesso; novas tentativas pausadas por 300 segundos.")
+            raise
+        else:
+            with _YOUTUBE_COOLDOWN_LOCK:
+                _YOUTUBE_FALHAS_429 = 0
+                _YOUTUBE_COOLDOWN_ATE = 0.0
+            return resultado
+    finally:
+        _YOUTUBE_LOCK.release()
+
+
 def formatar_video_social(caminho_original, proporcao="original", enquadramento="fit"):
     """Gera uma cópia MP4 no formato social escolhido, sem depender do editor."""
     presets = {
@@ -855,8 +901,9 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
             logger_youtube = YouTubeLogCapture(log)
             opcoes["logger"] = logger_youtube
             opcoes["socket_timeout"] = 30
-            opcoes["retries"] = 5
-            opcoes["fragment_retries"] = 5
+            # Uma tentativa por solicitação: evita rajadas internas durante bloqueios.
+            opcoes["retries"] = 1
+            opcoes["fragment_retries"] = 1
 
             # Diagnóstico explícito do runtime exigido pelo extrator atual do YouTube.
             # O yt-dlp usa Deno para executar os componentes EJS oficiais.
@@ -878,7 +925,10 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
 
         atualizar(status=f"Conectando ao {real}...")
         with yt_dlp.YoutubeDL(opcoes) as ydl:
-            info = ydl.extract_info(url, download=True)
+            if real == "youtube":
+                info = extrair_youtube_com_controle(ydl, url, logger_youtube)
+            else:
+                info = ydl.extract_info(url, download=True)
             if info and info.get("entries"):
                 info = next((item for item in info["entries"] if item), None)
             if not isinstance(info, dict):
@@ -924,13 +974,18 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
                 "não conseguiu extrair este vídeo. Isso pode depender do vídeo ou do acesso "
                 "temporário do servidor. O diagnóstico técnico foi preservado abaixo."
             )
+        elif eh_youtube and "mediabox_youtube_busy" in texto:
+            status = "Download do YouTube já em andamento."
+            mensagem = "Já existe uma solicitação do YouTube em processamento neste servidor. Aguarde a conclusão antes de iniciar outra."
+        elif eh_youtube and "mediabox_youtube_cooldown" in texto:
+            status = "Pausa de proteção do YouTube."
+            mensagem = mensagem.split("MEDIABOX_YOUTUBE_COOLDOWN:", 1)[-1].strip()
         elif eh_youtube and logger_youtube and logger_youtube.rate_limited:
             status = "Limite temporário do YouTube (HTTP 429)."
             mensagem = (
-                "O YouTube limitou temporariamente as solicitações recebidas pelo "
-                "servidor global do MEDIABOX (HTTP 429). O aplicativo agora espaça "
-                "mais as requisições, mas o limite precisa ser liberado pela própria "
-                "plataforma. Aguarde e tente novamente mais tarde."
+                "O YouTube limitou temporariamente as solicitações do servidor MEDIABOX. "
+                "O sistema aplicou uma pausa progressiva e reduziu tentativas repetidas. "
+                "A liberação depende do próprio YouTube."
             )
         elif eh_youtube and (
             "not available in your country" in texto
