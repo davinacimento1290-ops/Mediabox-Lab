@@ -21,6 +21,10 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install FFmpeg for filter-graph integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
       - name: Compile Python sources
         run: python -m compileall -q .
       - name: Test platform formats and FFmpeg framing
