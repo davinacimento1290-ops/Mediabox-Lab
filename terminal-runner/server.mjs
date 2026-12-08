@@ -10,6 +10,7 @@ const MAX_PACKAGES = 12;
 const EXEC_TIMEOUT_SEC = 90;
 const INSTALL_TIMEOUT_SEC = 120;
 const MAX_CONCURRENT_RUNS = 3;
+const MAX_OUTPUT_BYTES = 48_000;
 let activeRuns = 0;
 
 const pythonTemplate = Sandbox.template().withPackages("python3", "python3-pip");
@@ -74,10 +75,11 @@ async function executePython({ code, packages }) {
   try {
     sandbox = await Sandbox.create(pythonTemplate, {
       networkIsolation: "ISOLATED",
-      idleTimeoutMinutes: 1
+      idleTimeoutMinutes: 1,
+      resources: { cpu: 1, memoryGB: 1 }
     });
 
-    await sandbox.exec("mkdir -p /workspace/packages", { timeoutSec: 10 });
+    await sandbox.exec("mkdir -p /workspace/packages", { timeoutSec: 10, ephemeral: true });
     await sandbox.files.write("/workspace/main.py", code);
     await sandbox.files.write(
       "/workspace/runner.py",
@@ -88,13 +90,12 @@ async function executePython({ code, packages }) {
       const install = await sandbox.exec(
         "python3 -m pip install --disable-pip-version-check --no-input --target /workspace/packages " +
           packages.map((name) => "'" + name + "'").join(" "),
-        { timeoutSec: INSTALL_TIMEOUT_SEC, ephemeral: true }
+        { timeoutSec: INSTALL_TIMEOUT_SEC, ephemeral: true, maxOutputBytes: MAX_OUTPUT_BYTES }
       );
       if (install.exitCode !== 0 || install.timedOut) {
         return {
           ok: false, phase: "pip", exitCode: install.exitCode,
-          stdout: String(install.stdout || "").slice(-48_000),
-          stderr: String(install.stderr || "").slice(-48_000),
+          stdout: String(install.stdout || ""), stderr: String(install.stderr || ""),
           timedOut: Boolean(install.timedOut), truncated: Boolean(install.truncated)
         };
       }
@@ -102,13 +103,13 @@ async function executePython({ code, packages }) {
 
     const result = await sandbox.exec("python3 -I /workspace/runner.py", {
       timeoutSec: EXEC_TIMEOUT_SEC,
-      ephemeral: true
+      ephemeral: true,
+      maxOutputBytes: MAX_OUTPUT_BYTES
     });
     return {
       ok: result.exitCode === 0 && !result.timedOut,
       phase: "execute", exitCode: result.exitCode,
-      stdout: String(result.stdout || "").slice(-48_000),
-      stderr: String(result.stderr || "").slice(-48_000),
+      stdout: String(result.stdout || ""), stderr: String(result.stderr || ""),
       timedOut: Boolean(result.timedOut), truncated: Boolean(result.truncated)
     };
   } finally {
