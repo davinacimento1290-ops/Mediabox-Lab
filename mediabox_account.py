@@ -252,7 +252,7 @@ class MediaboxAccountAuth:
                 return jsonify({"erro": "Solicitação inválida."}), 400
             row = self._session_row()
             if row:
-                self._api("/v1/auth/logout", token=row["api_token"])
+                self._api("/v1/auth/logout", payload={}, token=row["api_token"])
                 with self._connect() as con:
                     con.execute(
                         "DELETE FROM mediabox_account_sessions WHERE session_hash=?",
