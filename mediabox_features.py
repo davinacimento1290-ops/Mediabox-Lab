@@ -1203,32 +1203,3 @@ updateLabels();
             return jsonify({"status": "error", "mensagem": "Exportação não encontrada. Envie o áudio novamente."}), 404
         return jsonify(job)
 
-def register_video_editor(app, base_dir, media_dir, logger):
-    """Registra somente as rotas do editor, sem duplicar as ferramentas já existentes no app principal."""
-    class EditorRouteProxy:
-        def __init__(self, target):
-            self.target = target
-
-        @staticmethod
-        def allowed(rule):
-            return rule == "/editor-video" or rule.startswith("/editor-video/")
-
-        def get(self, rule, *args, **kwargs):
-            if self.allowed(rule):
-                return self.target.get(rule, *args, **kwargs)
-            return lambda view: view
-
-        def post(self, rule, *args, **kwargs):
-            if self.allowed(rule):
-                return self.target.post(rule, *args, **kwargs)
-            return lambda view: view
-
-        def route(self, rule, *args, **kwargs):
-            if self.allowed(rule):
-                return self.target.route(rule, *args, **kwargs)
-            return lambda view: view
-
-        def after_request(self, callback):
-            return callback
-
-    register_features(EditorRouteProxy(app), base_dir, media_dir, logger)
