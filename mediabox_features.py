@@ -176,7 +176,15 @@ def register_features(app, base_dir, media_dir, logger):
             try:
                 source = response.get_data(as_text=True)
                 marker = '<p class="small legal">'
-                cards = ""
+                cards = (
+                    '<a href="/editor-video" style="display:block;margin:18px 0;padding:18px 20px;'
+                    'border:1px solid #3b5878;border-radius:18px;background:linear-gradient(120deg,#10243a,#21183b);'
+                    'color:#f4f7ff;text-decoration:none;box-shadow:0 12px 32px #0005">'
+                    '<span style="display:block;color:#70f0e6;font-size:10px;font-weight:900;letter-spacing:1.4px">MEDIABOX STUDIO</span>'
+                    '<strong style="display:block;margin:7px 0;font-size:19px">Editor de vídeos · Shorts, Reels e TikTok</strong>'
+                    '<span style="display:block;color:#a9bad3;font-size:12px;line-height:1.5">Formatos 9:16, 4:5, 1:1 e 16:9 · Exportação Full HD · Enquadramento sem cortes</span>'
+                    '</a>'
+                )
                 if marker in source:
                     response.set_data(source.replace(marker, cards + marker, 1))
             except Exception:
