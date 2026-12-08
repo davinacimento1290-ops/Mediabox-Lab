@@ -203,7 +203,9 @@ def hook(d):
             status="Baixando vídeo..."
         )
     elif d.get("status") == "finished":
-        atualizar(progresso=65, status="Download recebido. Preparando a marca d'água...")
+        # Este callback é compartilhado por downloads com e sem marca d'água.
+        # Não anunciar aplicação de marca quando a opção está desativada.
+        atualizar(progresso=65, status="Download recebido. Preparando o arquivo final...")
 
 def nome_seguro(nome):
     nome = re.sub(r'[\\/*?:"<>|]', "_", unquote(nome or "video"))
@@ -642,7 +644,7 @@ def formatar_video_social(caminho_original, proporcao="original", enquadramento=
 
     # A etapa de conversão precisa ter progresso próprio: o download do Kwai
     # chega a 99%, mas a conversão FFmpeg ainda precisa terminar antes de liberar o arquivo.
-    atualizar(progresso=65, status="Download recebido. Preparando vídeo para publicação...")
+    atualizar(progresso=65, status="Download recebido. Preparando o formato de publicação...")
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     duracao = 0.0
     try:
