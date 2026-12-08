@@ -83,7 +83,7 @@ def build_filter_complex(profile: VideoFormat, post_filters: list[str]) -> str:
         graph = (
             f"[0:v]split=2[bg][fg];"
             f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
-            f"crop={w}:{h},gblur=sigma=24:steps=2[bgblur];"
+            f"crop={w}:{h},gblur=sigma=24:steps=2,eq=brightness=-0.18[bgblur];"
             f"[fg]scale={w}:{h}:force_original_aspect_ratio=decrease[fgfit];"
             f"[bgblur][fgfit]overlay=(W-w)/2:(H-h)/2,setsar=1[vbase]"
         )
