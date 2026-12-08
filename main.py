@@ -89,7 +89,7 @@ app.permanent_session_lifetime = timedelta(days=90)
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=os.environ.get("MEDIABOX_COOKIE_SECURE", "").lower() == "true"
+    SESSION_COOKIE_SECURE=os.environ.get("MEDIABOX_COOKIE_SECURE", "true" if os.environ.get("MEDIABOX_HOSTED", "").lower() == "true" else "false").lower() == "true"
 )
 
 # Acesso público sem conta individual. O registro interno serve apenas para auditoria.
