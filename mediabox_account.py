@@ -199,6 +199,36 @@ class MediaboxAccountAuth:
         return row["api_token"] if row else None
 
     def _register_routes(self):
+        @self.app.after_request
+        def add_account_controls(response):
+            if (
+                response.mimetype != "text/html"
+                or request.path.startswith("/admin")
+                or not session.get("mediabox_autenticado")
+            ):
+                return response
+            csrf = session.get("mediabox_account_csrf", "")
+            email = session.get("mediabox_usuario", "Conta MEDIABOX")
+            safe_email = str(email).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")[:120]
+            control = (
+                '<div style="position:fixed;z-index:99990;top:10px;right:10px;display:flex;'
+                'align-items:center;gap:8px;padding:7px 10px;border:1px solid #52617b;'
+                'border-radius:12px;background:#0b1220ee;color:#e8efff;font:12px system-ui">'
+                '<span>' + safe_email + '</span>'
+                '<form method="post" action="/logout" style="margin:0">'
+                '<input type="hidden" name="csrf_token" value="' + csrf + '">'
+                '<button style="padding:7px 9px;margin:0;border:0;border-radius:8px;'
+                'background:#27334b;color:#fff;font-weight:800">Sair</button></form></div>'
+            )
+            try:
+                body = response.get_data(as_text=True)
+                if "</body>" in body:
+                    response.set_data(body.replace("</body>", control + "</body>", 1))
+                    response.headers.pop("Content-Length", None)
+            except (RuntimeError, UnicodeDecodeError):
+                self.logger.warning("Não foi possível inserir o controle de conta na página.")
+            return response
+
         @self.app.get("/login")
         def mediabox_login():
             if self.is_authenticated():
