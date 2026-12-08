@@ -640,6 +640,25 @@ def formatar_video_social(caminho_original, proporcao="original", enquadramento=
     if not os.path.isfile(caminho_original) or os.path.getsize(caminho_original) == 0:
         raise RuntimeError("O vídeo original não está disponível para conversão.")
 
+    # A etapa de conversão precisa ter progresso próprio: o download do Kwai
+    # chega a 99%, mas a conversão FFmpeg ainda precisa terminar antes de liberar o arquivo.
+    atualizar(progresso=65, status="Download recebido. Preparando vídeo para publicação...")
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    duracao = 0.0
+    try:
+        metadados = subprocess.run(
+            [ffmpeg, "-hide_banner", "-i", caminho_original],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, timeout=20, check=False
+        )
+        saida_meta = (metadados.stderr or "") + "\\n" + (metadados.stdout or "")
+        match_duracao = re.search(r"Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)", saida_meta)
+        if match_duracao:
+            hh, mm, ss = match_duracao.groups()
+            duracao = int(hh) * 3600 + int(mm) * 60 + float(ss)
+    except (subprocess.TimeoutExpired, OSError, ValueError, TypeError):
+        log.warning("Não foi possível ler a duração antes da conversão social.")
+
     largura, altura = presets[proporcao]
     if enquadramento == "fit":
         filtro = (
@@ -667,23 +686,60 @@ def formatar_video_social(caminho_original, proporcao="original", enquadramento=
     destino = raiz + "_MEDIABOX_" + proporcao + "_" + secrets.token_hex(4) + ".mp4"
     temporario = destino + ".tmp.mp4"
     comando = [
-        imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-hide_banner", "-loglevel", "error",
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
         "-i", caminho_original,
     ] + mapa_video + [
         "-map", "0:a?", "-map_metadata", "0",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
-        "-movflags", "+faststart", "-shortest", temporario
+        "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-crf", "23",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+        "-movflags", "+faststart", "-shortest",
+        "-stats_period", "0.5", "-progress", "pipe:1", temporario
     ]
+    processo = None
+    leitor = None
+    erro_ffmpeg = destino + ".ffmpeg.log"
     try:
-        resultado = subprocess.run(
-            comando, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, timeout=900, check=False
-        )
-        if resultado.returncode != 0 or not os.path.isfile(temporario) or os.path.getsize(temporario) < 1024:
-            detalhe = (resultado.stderr or "FFmpeg não gerou um arquivo válido.")[-1200:]
-            raise RuntimeError("Falha ao preparar o formato escolhido: " + detalhe)
+        with open(erro_ffmpeg, "w", encoding="utf-8") as log_ffmpeg:
+            processo = subprocess.Popen(
+                comando, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=log_ffmpeg, text=True, encoding="utf-8",
+                errors="replace", bufsize=1
+            )
+            def acompanhar_conversao():
+                if processo.stdout is None:
+                    return
+                for linha in processo.stdout:
+                    linha = linha.strip()
+                    if not linha.startswith("out_time="):
+                        continue
+                    tempo = linha.split("=", 1)[1]
+                    try:
+                        h, m, sec = tempo.split(":")
+                        segundos = int(h) * 3600 + int(m) * 60 + float(sec)
+                        pct = 65 + int(min(1.0, segundos / duracao) * 34) if duracao > 0 else 70
+                        pct = min(99, max(65, pct))
+                        atualizar(progresso=pct, status=f"Convertendo para {proporcao.upper()} · {pct}%")
+                    except (ValueError, TypeError):
+                        continue
+            leitor = threading.Thread(target=acompanhar_conversao, daemon=True)
+            leitor.start()
+            try:
+                codigo = processo.wait(timeout=900)
+            except subprocess.TimeoutExpired:
+                processo.kill()
+                processo.wait()
+                raise RuntimeError("A conversão do formato social excedeu 15 minutos. O vídeo original foi preservado; tente novamente com um vídeo menor.")
+            leitor.join(timeout=5)
+        if codigo != 0 or not os.path.isfile(temporario) or os.path.getsize(temporario) < 1024:
+            try:
+                with open(erro_ffmpeg, "r", encoding="utf-8", errors="replace") as arquivo_log:
+                    arquivo_log.seek(max(0, os.path.getsize(erro_ffmpeg) - 2400))
+                    detalhe = arquivo_log.read()[-1200:]
+            except OSError:
+                detalhe = "FFmpeg não gerou um arquivo válido."
+            raise RuntimeError("Falha ao preparar o formato escolhido: " + (detalhe.strip() or "FFmpeg retornou erro."))
         os.replace(temporario, destino)
+        atualizar(progresso=99, status="Conversão concluída. Finalizando arquivo para download...")
         log.info("Formato social gerado: %s (%sx%s, %s)", destino, largura, altura, enquadramento)
         return destino
     except Exception:
@@ -693,6 +749,17 @@ def formatar_video_social(caminho_original, proporcao="original", enquadramento=
         except OSError:
             pass
         raise
+    finally:
+        if processo is not None and processo.poll() is None:
+            processo.kill()
+            processo.wait()
+        if leitor is not None and leitor.is_alive():
+            leitor.join(timeout=2)
+        try:
+            if os.path.exists(erro_ffmpeg):
+                os.remove(erro_ffmpeg)
+        except OSError:
+            pass
 
 
 def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, posicao_marca="inferior_direito", marca_x=88, marca_y=88, marca_tipo="dias_edits", proporcao="original", enquadramento="fit"):
@@ -703,6 +770,7 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
         atualizar(plataforma=real, status=f"Preparando {real}...", progresso=0, arquivo="", erro="")
         if real == "kwai":
             caminho = baixar_kwai(url)
+            atualizar(progresso=65, status="Download do Kwai concluído. Preparando formato de publicação...")
             if marca_dagua:
                 caminho = aplicar_marca_dagua(caminho, posicao=posicao_marca, pos_x=marca_x, pos_y=marca_y, marca_tipo=marca_tipo)
             caminho = formatar_video_social(caminho, proporcao, enquadramento)
