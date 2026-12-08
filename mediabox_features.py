@@ -447,11 +447,14 @@ $('exportBtn').addEventListener('click',async()=>{
         temporarios = []
         saida = None
         try:
+            import math
+            if request.content_length and request.content_length > 450 * 1024 * 1024:
+                raise ValueError("O envio ultrapassa o limite de 450 MB por projeto.")
             inicio = max(0.0, float(request.form.get("inicio", "0")))
             fim = float(request.form.get("fim", "0"))
             duracao = fim - inicio
-            if duracao <= 0 or duracao > 1800:
-                raise ValueError("O trecho deve ter duração entre 0 e 30 minutos.")
+            if not math.isfinite(inicio) or not math.isfinite(fim) or duracao <= 0 or duracao > 1800:
+                raise ValueError("O trecho deve ter duração válida entre 0 e 30 minutos.")
             from mediabox_video_formats import resolve_format, build_filter_complex
             preset = request.form.get("preset", "shorts")
             proporcao = request.form.get("proporcao", "auto")
@@ -484,6 +487,9 @@ $('exportBtn').addEventListener('click',async()=>{
             nome=secure_filename(request.form.get("nome","mediabox_editado"))[:50] or "mediabox_editado"
             saida_nome=nome+"_"+str(int(time.time()))+".mp4"; saida=os.path.join(MEDIA,saida_nome)
             entrada=os.path.join(MEDIA,".mb_input_"+secrets.token_hex(5)+extensao); temporarios.append(entrada); upload.save(entrada)
+            entrada_size=os.path.getsize(entrada)
+            if entrada_size < 1024: raise ValueError("O vídeo enviado está vazio ou incompleto.")
+            if entrada_size > 400 * 1024 * 1024: raise ValueError("O vídeo ultrapassa o limite de 400 MB.")
             audio=request.files.get("audio")
             comando=[ffmpeg_path(),"-y","-hide_banner","-loglevel","error","-threads","2","-filter_complex_threads","1","-ss",str(inicio),"-i",entrada]
             if audio and audio.filename:
