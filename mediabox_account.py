@@ -180,6 +180,16 @@ class MediaboxAccountAuth:
         if time.time() - float(row["validated_at"]) > 300:
             data, error, status_code = self._api("/v1/auth/me", token=row["api_token"])
             if data is None:
+                if status_code == 401:
+                    with self._connect() as con:
+                        con.execute(
+                            "DELETE FROM mediabox_account_sessions WHERE session_hash=?",
+                            (row["session_hash"],),
+                        )
+                    session.pop("mediabox_account_session", None)
+                    session.pop("mediabox_autenticado", None)
+                    session.pop("mediabox_usuario", None)
+                    return False
                 # Keep a recently verified session usable during a brief API HUB outage.
                 if time.time() - float(row["validated_at"]) > 6 * 60 * 60:
                     return False
