@@ -4148,9 +4148,7 @@ r5.innerText=a===0?(b===c?"Infinitas soluções":"Sem solução"):"x = "+((c-b)/
 
 
 
-# Registra somente o editor de vídeo; as demais ferramentas já pertencem ao app principal.
-from mediabox_features import register_video_editor
-register_video_editor(app, BASE_DIR, PASTA, log)
+# As rotas do MEDIABOX Studio já são registradas por admin_control.inicializar().
 
 
 if __name__ == "__main__":
