@@ -621,7 +621,81 @@ class YouTubeLogCapture:
         self.logger_base.error(str(mensagem))
 
 
-def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, posicao_marca="inferior_direito", marca_x=88, marca_y=88, marca_tipo="dias_edits"):
+def formatar_video_social(caminho_original, proporcao="original", enquadramento="fit"):
+    """Gera uma cópia MP4 no formato social escolhido, sem depender do editor."""
+    presets = {
+        "shorts": (1080, 1920),
+        "reels": (1080, 1920),
+        "tiktok": (1080, 1920),
+        "feed4x5": (1080, 1350),
+        "quadrado": (1080, 1080),
+        "youtube": (1920, 1080),
+    }
+    if proporcao == "original":
+        return caminho_original
+    if proporcao not in presets:
+        raise ValueError("Formato de publicação inválido.")
+    if enquadramento not in {"fit", "blur", "fill"}:
+        raise ValueError("Tipo de enquadramento inválido.")
+    if not os.path.isfile(caminho_original) or os.path.getsize(caminho_original) == 0:
+        raise RuntimeError("O vídeo original não está disponível para conversão.")
+
+    largura, altura = presets[proporcao]
+    if enquadramento == "fit":
+        filtro = (
+            f"scale={largura}:{altura}:force_original_aspect_ratio=decrease,"
+            f"pad={largura}:{altura}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
+        )
+        mapa_video = ["-vf", filtro]
+    elif enquadramento == "fill":
+        filtro = (
+            f"scale={largura}:{altura}:force_original_aspect_ratio=increase,"
+            f"crop={largura}:{altura},setsar=1"
+        )
+        mapa_video = ["-vf", filtro]
+    else:
+        filtro = (
+            f"[0:v]split=2[bg][fg];"
+            f"[bg]scale={largura}:{altura}:force_original_aspect_ratio=increase,"
+            f"crop={largura}:{altura},boxblur=24:8[background];"
+            f"[fg]scale={largura}:{altura}:force_original_aspect_ratio=decrease[foreground];"
+            f"[background][foreground]overlay=(W-w)/2:(H-h)/2,setsar=1[outv]"
+        )
+        mapa_video = ["-filter_complex", filtro, "-map", "[outv]"]
+
+    raiz = os.path.splitext(caminho_original)[0]
+    destino = raiz + "_MEDIABOX_" + proporcao + "_" + secrets.token_hex(4) + ".mp4"
+    temporario = destino + ".tmp.mp4"
+    comando = [
+        imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-hide_banner", "-loglevel", "error",
+        "-i", caminho_original,
+    ] + mapa_video + [
+        "-map", "0:a?", "-map_metadata", "0",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+        "-movflags", "+faststart", "-shortest", temporario
+    ]
+    try:
+        resultado = subprocess.run(
+            comando, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, timeout=900, check=False
+        )
+        if resultado.returncode != 0 or not os.path.isfile(temporario) or os.path.getsize(temporario) < 1024:
+            detalhe = (resultado.stderr or "FFmpeg não gerou um arquivo válido.")[-1200:]
+            raise RuntimeError("Falha ao preparar o formato escolhido: " + detalhe)
+        os.replace(temporario, destino)
+        log.info("Formato social gerado: %s (%sx%s, %s)", destino, largura, altura, enquadramento)
+        return destino
+    except Exception:
+        try:
+            if os.path.exists(temporario):
+                os.remove(temporario)
+        except OSError:
+            pass
+        raise
+
+
+def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, posicao_marca="inferior_direito", marca_x=88, marca_y=88, marca_tipo="dias_edits", proporcao="original", enquadramento="fit"):
     logger_youtube = None
     try:
         url = validar_url(url)
@@ -631,6 +705,7 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
             caminho = baixar_kwai(url)
             if marca_dagua:
                 caminho = aplicar_marca_dagua(caminho, posicao=posicao_marca, pos_x=marca_x, pos_y=marca_y, marca_tipo=marca_tipo)
+            caminho = formatar_video_social(caminho, proporcao, enquadramento)
             detalhe_marca = ("com marca d'água Dias Edits." if marca_tipo == "dias_edits" else "com marca d'água MEDIABOX.") if marca_dagua else "sem marca d'água."
             atualizar(
                 ativo=False,
@@ -682,6 +757,7 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
             raise RuntimeError("O download terminou, mas o arquivo de vídeo não foi localizado.")
         duracao_video = info.get("duration") if isinstance(info, dict) else None
         caminho = aplicar_marca_dagua(caminho_original, duracao=duracao_video, posicao=posicao_marca, pos_x=marca_x, pos_y=marca_y, marca_tipo=marca_tipo) if marca_dagua else caminho_original
+        caminho = formatar_video_social(caminho, proporcao, enquadramento)
         detalhe_marca = ("com marca d'água Dias Edits." if marca_tipo == "dias_edits" else "com marca d'água MEDIABOX.") if marca_dagua else "sem marca d'água."
         atualizar(
             ativo=False,
@@ -1724,7 +1800,11 @@ button{min-height:48px;border-radius:13px;touch-action:manipulation}button:activ
 <section class="card"><div class="section-head"><div class="section-icon">↓</div><div><h2>Baixar vídeo</h2><p>Cole o link e escolha como deseja salvar.</p></div></div><form id="form">
 <div class="field"><label for="url">LINK DO VÍDEO</label><input id="url" type="url" required placeholder="Cole aqui o link do YouTube, Instagram, Kwai ou TikTok"><button type="button" class="secondary" id="load-video-preview" style="margin-top:9px">▶ Carregar prévia real do link</button><p class="small" id="link-preview-status" role="status">Cole o link e carregue a prévia antes de posicionar a marca.</p></div>
 <div class="grid"><div class="field"><label for="plat">PLATAFORMA</label><select id="plat"><option value="auto">Detectar automaticamente</option><option value="youtube">YouTube</option><option value="instagram">Instagram</option><option value="kwai">Kwai</option><option value="tiktok">TikTok</option><option value="outros">Outros compatíveis</option></select></div>
-<div class="field"><label for="fmt">FORMATO DO ARQUIVO</label><select id="fmt"><option value="mp4">MP4 / padrão</option><option value="melhor">Melhor qualidade</option><option value="menor">Arquivo menor</option></select></div></div>
+<div class="field"><label for="fmt">QUALIDADE DO DOWNLOAD</label><select id="fmt"><option value="mp4">MP4 / padrão</option><option value="melhor">Melhor qualidade disponível</option><option value="menor">Arquivo menor</option></select></div></div>
+<div class="field"><label for="social-ratio">FORMATO DE PUBLICAÇÃO · SEM ABRIR O EDITOR</label><select id="social-ratio">
+<option value="original">Original · manter dimensões</option><option value="shorts">YouTube Shorts · 9:16 · 1080 × 1920</option><option value="reels">Instagram Reels · 9:16 · 1080 × 1920</option><option value="tiktok">TikTok · 9:16 · 1080 × 1920</option><option value="feed4x5">Instagram Feed · 4:5 · 1080 × 1350</option><option value="quadrado">Quadrado · 1:1 · 1080 × 1080</option><option value="youtube">YouTube · 16:9 · 1920 × 1080</option>
+</select><p class="small">A conversão acontece automaticamente depois de baixar o vídeo.</p></div>
+<div class="field"><label for="social-framing">COMO ENQUADRAR</label><select id="social-framing"><option value="fit">Manter o vídeo inteiro · sem cortes</option><option value="blur" selected>Fundo desfocado · preservar o vídeo inteiro</option><option value="fill">Preencher a tela · pode cortar as bordas</option></select></div>
 <div class="grid"><div class="field"><label for="watermark">MARCA D'ÁGUA</label><select id="watermark"><option value="nao" selected>Não — sem marca</option><option value="dias_edits">Sim — Dias Edits (original)</option><option value="mediabox">Sim — Powered by MEDIABOX</option></select></div>
 <div class="field"><label for="watermark-position">POSIÇÃO DA MARCA</label><select id="watermark-position"><option value="superior_esquerdo">Superior esquerdo</option><option value="superior_direito">Superior direito</option><option value="inferior_esquerdo">Inferior esquerdo</option><option value="inferior_direito" selected>Inferior direito</option></select></div></div>
 <div class="field"><button type="button" class="secondary" id="preview-watermark">👁 Visualizar e posicionar marca d'água</button><p class="small">Arraste a marca na prévia. A posição será aplicada ao vídeo final.</p><input type="hidden" id="watermark-x" value="88"><input type="hidden" id="watermark-y" value="88"></div>
@@ -1823,59 +1903,8 @@ style="display:block;text-align:center;text-decoration:none;padding:14px;border-
 
 const $=x=>document.getElementById(x);let timer=null;
 
-// Downloads no próprio app: busca o arquivo sem navegar para /arquivo/ no WebView.
-document.addEventListener("click",async evento=>{
- const link=evento.target instanceof Element?evento.target.closest("#download-link,.queue-link"):null;
- if(!link)return;
- evento.preventDefault();
- if(link.dataset.mbDownloadBusy==="1")return;
- const href=link.getAttribute("href");
- if(!href||href==="#")return;
- const textoOriginal=link.textContent;
- link.dataset.mbDownloadBusy="1";
- link.setAttribute("aria-busy","true");
- link.textContent="Preparando arquivo...";
- try{
-  const resposta=await fetch(href,{method:"GET",credentials:"same-origin",cache:"no-store"});
-  if(!resposta.ok){
-   let detalhe="";
-   try{const dados=await resposta.json();detalhe=dados.erro||dados.detail||""}catch(_){}
-   throw new Error(detalhe||"O servidor respondeu HTTP "+resposta.status+".");
-  }
-  const arquivo=await resposta.blob();
-  if(!arquivo.size)throw new Error("O servidor retornou um arquivo vazio.");
-  const disposicao=resposta.headers.get("Content-Disposition")||"";
-  let nome="";
-  const utf8=disposicao.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
-  if(utf8){try{nome=decodeURIComponent(utf8[1].trim().replace(/^"|"$/g,""))}catch(_){}}
-  if(!nome){
-   const simples=disposicao.match(/filename\s*=\s*"?([^";]+)"?/i);
-   if(simples)nome=simples[1].trim();
-  }
-  if(!nome){
-   const caminho=new URL(href,window.location.href).pathname;
-   nome=decodeURIComponent(caminho.substring(caminho.lastIndexOf("/")+1)||"video.mp4");
-  }
-  const objetoUrl=URL.createObjectURL(arquivo);
-  const salvar=document.createElement("a");
-  salvar.href=objetoUrl;
-  salvar.download=nome;
-  salvar.style.display="none";
-  document.body.appendChild(salvar);
-  salvar.click();
-  salvar.remove();
-  window.setTimeout(()=>URL.revokeObjectURL(objetoUrl),60000);
-  if($("status"))$("status").textContent="Arquivo preparado para salvar no dispositivo.";
-  if($("queue-feedback")&&link.classList.contains("queue-link"))$("queue-feedback").textContent="Arquivo preparado para salvar no dispositivo.";
- }catch(erro){
-  if($("err")&&link.id==="download-link")$("err").textContent=erro.message||"Falha ao preparar o download.";
-  if(typeof mostrarErroCentral==="function")mostrarErroCentral(erro.message||"Falha ao preparar o download.",{codigo:"DOWNLOAD-INAPP-001",origem:"Download dentro do MEDIABOX"});
- }finally{
-  delete link.dataset.mbDownloadBusy;
-  link.removeAttribute("aria-busy");
-  if(link.isConnected)link.textContent=textoOriginal;
- }
-});
+// Downloads usam a URL HTTPS assinada diretamente. O WebView nativo encaminha
+// esse endereço ao DownloadManager; URLs blob: não são aceitas pelo Android.
 (function iniciarMEDIABOXApp(){
  const main=document.querySelector("main");
  const top=main&&main.querySelector(".topline");
@@ -2903,7 +2932,7 @@ window.addEventListener("unhandledrejection",evento=>{
     detalhes:erro&&erro.stack||"Falha assíncrona sem tratamento."
   });
 });
-$("form").onsubmit=async e=>{e.preventDefault();$("btn").disabled=true;$("btn").textContent="Processando vídeo...";$("download-link").hidden=true;$("download-link").removeAttribute("href");const previaInicial=$("download-preview");previaInicial.pause();previaInicial.hidden=true;previaInicial.style.display="none";previaInicial.removeAttribute("src");previaInicial.load();$("err").textContent="";$("percent").textContent="0%";$("fill").style.width="0%";$("status").textContent="Preparando seu download...";try{let r=await fetch("/start",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:$("url").value,plataforma:$("plat").value,formato:$("fmt").value,marca_dagua:$("watermark").value!=="nao",marca_tipo:$("watermark").value,posicao_marca:$("watermark-position").value,marca_x:Number($("watermark-x").value),marca_y:Number($("watermark-y").value)})});let d=await r.json();if(!r.ok)throw Error(d.erro);if(timer)clearInterval(timer);await status();timer=setInterval(status,500)}catch(x){$("err").textContent=x.message;mostrarSusto(x.message);$("btn").disabled=false;$("btn").textContent="Iniciar download"}};
+$("form").onsubmit=async e=>{e.preventDefault();$("btn").disabled=true;$("btn").textContent="Processando vídeo...";$("download-link").hidden=true;$("download-link").removeAttribute("href");const previaInicial=$("download-preview");previaInicial.pause();previaInicial.hidden=true;previaInicial.style.display="none";previaInicial.removeAttribute("src");previaInicial.load();$("err").textContent="";$("percent").textContent="0%";$("fill").style.width="0%";$("status").textContent="Preparando seu download...";try{let r=await fetch("/start",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:$("url").value,plataforma:$("plat").value,formato:$("fmt").value,marca_dagua:$("watermark").value!=="nao",marca_tipo:$("watermark").value,posicao_marca:$("watermark-position").value,marca_x:Number($("watermark-x").value),marca_y:Number($("watermark-y").value),proporcao:$("social-ratio").value,enquadramento:$("social-framing").value})});let d=await r.json();if(!r.ok)throw Error(d.erro);if(timer)clearInterval(timer);await status();timer=setInterval(status,500)}catch(x){$("err").textContent=x.message;mostrarSusto(x.message);$("btn").disabled=false;$("btn").textContent="Iniciar download"}};
 async function status(){try{
 let r=await fetch("/status?_="+Date.now(),{cache:"no-store"}),d=await r.json();
 let pct=Math.max(0,Math.min(100,Number(d.progresso)||0));
@@ -3743,6 +3772,12 @@ def start():
         if posicao_marca not in posicoes_validas: return jsonify({"erro": "Posição da marca d'água inválida."}), 400
         if formato not in FORMATOS: return jsonify({"erro": "Formato inválido."}), 400
         if plataforma not in PLATAFORMAS: return jsonify({"erro": "Plataforma inválida."}), 400
+        proporcao = d.get("proporcao", "original")
+        enquadramento = d.get("enquadramento", "blur")
+        if proporcao not in {"original", "shorts", "reels", "tiktok", "feed4x5", "quadrado", "youtube"}:
+            return jsonify({"erro": "Formato de publicação inválido."}), 400
+        if enquadramento not in {"fit", "blur", "fill"}:
+            return jsonify({"erro": "Enquadramento inválido."}), 400
         with lock:
             if estado["ativo"] or fila_running: return jsonify({"erro": "Já existe um download ou uma fila em andamento."}), 409
             estado.update(ativo=True, progresso=0, status="Download iniciado.", arquivo="", erro="", plataforma=plataforma)
@@ -3750,7 +3785,7 @@ def start():
         registrar_evento(usuario, "download_iniciado", platform=plataforma, details=url[:250])
         threading.Thread(
             target=baixar,
-            args=(url, formato, plataforma, usuario, marca_dagua, posicao_marca, marca_x, marca_y, marca_tipo),
+            args=(url, formato, plataforma, usuario, marca_dagua, posicao_marca, marca_x, marca_y, marca_tipo, proporcao, enquadramento),
             daemon=True
         ).start()
         return jsonify({"ok": True})
