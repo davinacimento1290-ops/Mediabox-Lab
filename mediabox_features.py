@@ -444,21 +444,20 @@ $('exportBtn').addEventListener('click',async()=>{
             duracao = fim - inicio
             if duracao <= 0 or duracao > 1800:
                 raise ValueError("O trecho deve ter duração entre 0 e 30 minutos.")
-            qualidade = request.form.get("qualidade", "720")
-            if qualidade not in {"480", "720", "1080"}: qualidade = "720"
-            proporcao = request.form.get("proporcao", "original")
+            from mediabox_video_formats import resolve_format, build_filter_complex
+            preset = request.form.get("preset", "shorts")
+            proporcao = request.form.get("proporcao", "auto")
+            qualidade = request.form.get("qualidade", "1080")
+            enquadramento = request.form.get("enquadramento", "fit")
+            profile = resolve_format(preset, proporcao, enquadramento, qualidade)
             filtros = {"none":"", "cinema":"eq=contrast=1.18:saturation=1.2:brightness=-0.04", "bw":"hue=s=0,eq=contrast=1.12", "vintage":"colorchannelmixer=.9:.1:0:0:.05:.85:.1:0:0:.1:.8,eq=contrast=1.08:saturation=.82", "warm":"colorbalance=rs=.08:gs=.02:bs=-.06", "cool":"colorbalance=rs=-.05:gs=.01:bs=.08", "sepia":"colorchannelmixer=.393:.769:.189:.349:.686:.168:.272:.534:.131"}
             filtro = filtros.get(request.form.get("filtro", "none"), "")
             brilho = max(50,min(160,int(request.form.get("brilho","100"))))/100
             contraste = max(50,min(180,int(request.form.get("contraste","100"))))/100
             saturacao = max(0,min(200,int(request.form.get("saturacao","100"))))/100
-            vf=[]
-            if filtro: vf.append(filtro)
-            vf.append(f"eq=brightness={brilho-1:.3f}:contrast={contraste:.3f}:saturation={saturacao:.3f}")
-            if proporcao=="9:16": vf.append("scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2")
-            elif proporcao=="1:1": vf.append("scale=720:720:force_original_aspect_ratio=decrease,pad=720:720:(ow-iw)/2:(oh-ih)/2")
-            elif proporcao=="16:9": vf.append("scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2")
-            else: vf.append(f"scale='min({qualidade},iw)':-2")
+            post_filters=[]
+            if filtro: post_filters.append(filtro)
+            post_filters.append(f"eq=brightness={brilho-1:.3f}:contrast={contraste:.3f}:saturation={saturacao:.3f}")
             camadas=json.loads(request.form.get("camadas","[]"))
             if not isinstance(camadas,list) or len(camadas)>8: raise ValueError("Use no máximo 8 camadas de texto.")
             for camada in camadas:
@@ -473,32 +472,55 @@ $('exportBtn').addEventListener('click',async()=>{
                 tp=os.path.join(MEDIA,f".mb_text_{secrets.token_hex(5)}.txt")
                 with open(tp,"w",encoding="utf-8") as tf: tf.write(texto.replace("\r"," ").replace("\n"," "))
                 temporarios.append(tp)
-                vf.append(f"drawtext=textfile='{tp}':fontcolor={cor}:fontsize={tamanho}:x=(w-tw)/2:y={y}:enable='between(t,{t0:.3f},{t1:.3f})':shadowcolor=black@0.8:shadowx=2:shadowy=2")
+                post_filters.append(f"drawtext=textfile='{tp}':fontcolor={cor}:fontsize={tamanho}:x=(w-tw)/2:y={y}:enable='between(t,{t0:.3f},{t1:.3f})':shadowcolor=black@0.8:shadowx=2:shadowy=2")
             nome=secure_filename(request.form.get("nome","mediabox_editado"))[:50] or "mediabox_editado"
             saida_nome=nome+"_"+str(int(time.time()))+".mp4"; saida=os.path.join(MEDIA,saida_nome)
             entrada=os.path.join(MEDIA,".mb_input_"+secrets.token_hex(5)+extensao); temporarios.append(entrada); upload.save(entrada)
             audio=request.files.get("audio")
-            comando=[ffmpeg_path(),"-y","-hide_banner","-loglevel","error","-ss",str(inicio),"-i",entrada]
+            comando=[ffmpeg_path(),"-y","-hide_banner","-loglevel","error","-threads","2","-filter_complex_threads","1","-ss",str(inicio),"-i",entrada]
             if audio and audio.filename:
                 audio_ext=os.path.splitext(secure_filename(audio.filename))[1].lower()
                 if audio_ext not in AUDIO_EXT: raise ValueError("Formato de áudio não suportado.")
                 audio_path=os.path.join(MEDIA,".mb_audio_"+secrets.token_hex(5)+audio_ext); temporarios.append(audio_path); audio.save(audio_path)
+                if os.path.getsize(audio_path)>80*1024*1024: raise ValueError("A trilha de áudio ultrapassa 80 MB.")
                 volume=max(0,min(150,int(request.form.get("volume","80"))))/100
-                comando += ["-i",audio_path,"-map","0:v:0","-map","1:a:0","-af",f"volume={volume:.2f}","-shortest"]
-            else: comando += ["-map","0:v:0","-map","0:a?"]
+                comando += ["-stream_loop","-1","-i",audio_path,"-map","1:a:0","-af",f"volume={volume:.2f}"]
+            else: comando += ["-map","0:a?"]
             velocidade=max(0.5,min(2.0,float(request.form.get("velocidade","1"))))
-            vf.append(f"setpts=PTS/{velocidade:.3f}")
-            comando += ["-t",str(duracao),"-vf",",".join(vf),"-c:v","libx264","-preset","ultrafast","-crf","23","-c:a","aac","-movflags","+faststart",saida]
+            post_filters.append(f"setpts=PTS/{velocidade:.3f}")
+            graph=build_filter_complex(profile,post_filters)
+            crf={"1080":"19","720":"21","480":"24"}[qualidade]
+            comando += ["-filter_complex",graph,"-map","[vout]","-t",str(duracao),"-c:v","libx264","-preset","veryfast","-crf",crf,"-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-movflags","+faststart","-progress","pipe:1","-nostats",saida]
             job_id=secrets.token_urlsafe(16); job_files=list(temporarios)
             EXPORT_JOBS[job_id]={"status":"processing","mensagem":"Renderizando vídeo no servidor...","progresso":5}
             def worker():
+                processo=None
                 try:
-                    subprocess.run(comando,check=True,timeout=900,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                    processo=subprocess.Popen(comando,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+                    inicio_job=time.monotonic()
+                    for line in processo.stdout:
+                        if time.monotonic()-inicio_job>900:
+                            processo.kill()
+                            raise subprocess.TimeoutExpired(comando,900)
+                        if line.startswith("out_time_ms="):
+                            try:
+                                micros=int(line.split("=",1)[1].strip())
+                                progresso=max(5,min(99,int((micros/1000000)/duracao*100)))
+                                EXPORT_JOBS[job_id]={"status":"processing","mensagem":"Renderizando "+profile.label+" em "+str(profile.width)+"×"+str(profile.height)+"...","progresso":progresso}
+                            except (ValueError,ZeroDivisionError):
+                                pass
+                    stderr=processo.stderr.read() if processo.stderr else ""
+                    codigo=processo.wait(timeout=30)
+                    if codigo!=0:
+                        LOG.error("FFmpeg editor exit=%s: %s",codigo,stderr[-3000:])
+                        raise RuntimeError("O FFmpeg não conseguiu renderizar o vídeo. Confira o arquivo e tente novamente.")
                     if not os.path.isfile(saida) or os.path.getsize(saida)<1024: raise RuntimeError("O arquivo exportado não passou na verificação.")
-                    EXPORT_JOBS[job_id]={"status":"done","mensagem":"Vídeo pronto!","progresso":100,"nome":saida_nome,"url":"/extras/media/"+quote(saida_nome)}
+                    EXPORT_JOBS[job_id]={"status":"done","mensagem":"Vídeo pronto! "+profile.label+" · "+str(profile.width)+"×"+str(profile.height)+" · "+profile.ratio,"progresso":100,"nome":saida_nome,"url":"/extras/media/"+quote(saida_nome),"width":profile.width,"height":profile.height,"ratio":profile.ratio,"fit_mode":profile.fit_mode}
                 except subprocess.TimeoutExpired:
+                    if processo and processo.poll() is None: processo.kill()
                     EXPORT_JOBS[job_id]={"status":"error","mensagem":"A exportação passou de 15 minutos. Tente um vídeo menor ou qualidade inferior."}
                 except Exception as exc:
+                    if processo and processo.poll() is None: processo.kill()
                     LOG.exception("Falha na exportação do MEDIABOX Studio")
                     EXPORT_JOBS[job_id]={"status":"error","mensagem":"Falha ao renderizar: "+str(exc)[:220]}
                 finally:
