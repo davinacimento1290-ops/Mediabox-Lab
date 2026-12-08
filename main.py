@@ -107,6 +107,14 @@ admin_control.inicializar(
 validar_usuario = admin_control.validar_usuario
 registrar_evento = admin_control.registrar_evento
 
+# Autenticação de contas centralizada no API HUB.
+from mediabox_account import register_account_auth
+account_auth = register_account_auth(
+    app,
+    os.path.join(BASE_DIR, "mediabox_admin.sqlite3"),
+    log
+)
+
 # Sistemas MEDIABOX: conquistas por usuário e prévia avançada local.
 import mediabox_achievements_preview
 import bluevision_reviews
@@ -118,20 +126,28 @@ mediabox_achievements_preview_record = app.extensions["mediabox_achievement_reco
 
 @app.before_request
 def preparar_sessao_publica():
-    # O aplicativo abre diretamente; a área administrativa continua protegida
-    # pelo fluxo independente de autenticação definido em admin_control.py.
+    # Downloads assinados continuam acessíveis sem uma sessão de conta.
     if request.endpoint == "entregar_arquivo":
         nome = (request.view_args or {}).get("nome", "")
         if validar_token_download(nome, request.args.get("token")):
             return None
         return jsonify({"erro": "Link de download inválido ou expirado."}), 403
 
-    if not session.get("mediabox_autenticado"):
-        session.permanent = True
-        session["mediabox_autenticado"] = True
-        session["mediabox_usuario"] = "visitante"
+    # Login, cadastro e painel administrativo possuem autenticação própria.
+    if request.path.startswith("/admin/") or request.path == "/admin":
+        return None
+    if request.endpoint in {
+        "mediabox_login", "mediabox_login_submit",
+        "mediabox_register", "mediabox_register_submit",
+        "mediabox_logout", "static"
+    }:
+        return None
 
-
+    if not account_auth.is_authenticated():
+        if request.path.startswith("/api/") or request.is_json or request.method not in {"GET", "HEAD"}:
+            return jsonify({"erro": "Entre na sua conta MEDIABOX para continuar.", "login": "/login"}), 401
+        destino = request.full_path if request.query_string else request.path
+        return redirect(url_for("mediabox_login", next=destino))
 
 
 lock = threading.Lock()
