@@ -79,8 +79,12 @@ jobs:
 
           home = client.get("/").get_data(as_text=True)
           assert "Abrir MEDIABOX Studio" in home, "Atalho do editor ausente na página principal"
-          print("OK navegação: atalho do MEDIABOX Studio presente")
-          print("Inicialização, rotas e editor validados.")
+          for feature in ("FORMATO DE PUBLICAÇÃO", "YouTube Shorts", "Instagram Reels", "Fundo desfocado", "social-ratio", "social-framing"):
+              assert feature in home, f"Download principal sem seletor: {feature}"
+          assert "Downloads usam a URL HTTPS assinada diretamente" in home
+          assert "URL.createObjectURL(arquivo)" not in home, "Download ainda converte o link HTTPS em blob"
+          print("OK download principal: presets sociais fora do editor e link HTTPS direto para o Android")
+          print("Inicialização, rotas, editor e download principal validados.")
           PY
 
       - name: Testar exportação real 1080p Shorts com FFmpeg
@@ -96,7 +100,7 @@ jobs:
           from pathlib import Path
 
           import imageio_ffmpeg
-          from main import app, PASTA
+          from main import app, PASTA, formatar_video_social
 
           os.makedirs(PASTA, exist_ok=True)
           ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
@@ -143,7 +147,17 @@ jobs:
           assert "1080x1920" in probe.stderr, probe.stderr[-2500:]
           download = client.get(state["url"])
           assert download.status_code == 200 and download.data, "Download do MP4 exportado falhou"
-          print("OK exportação real: Shorts 1080x1920, fundo desfocado, MP4 decodificável e download HTTP 200")
+          print("OK exportação real do editor: Shorts 1080x1920, MP4 decodificável e download HTTP 200")
+
+          social_output = Path(formatar_video_social(str(source), "shorts", "blur"))
+          probe_social = subprocess.run(
+              [ffmpeg, "-hide_banner", "-i", str(social_output), "-f", "null", "-"],
+              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=90
+          )
+          assert probe_social.returncode == 0, probe_social.stderr[-1500:]
+          assert "1080x1920" in probe_social.stderr, probe_social.stderr[-2500:]
+          print("OK download sem editor: conversão direta para Shorts 1080x1920 com fundo desfocado")
+          social_output.unlink(missing_ok=True)
           source.unlink(missing_ok=True)
           output.unlink(missing_ok=True)
           PY
