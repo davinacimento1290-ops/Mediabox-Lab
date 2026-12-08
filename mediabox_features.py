@@ -342,7 +342,7 @@ $('fitMode').addEventListener('change',updateFormatPreview);
 const filters={
  none:'none',cinema:'contrast(1.18) saturate(1.2) brightness(.94)',bw:'grayscale(1) contrast(1.12)',vintage:'sepia(.48) contrast(1.08) saturate(.82)',warm:'saturate(1.2) sepia(.16)',cool:'saturate(1.08) hue-rotate(12deg)',sepia:'sepia(1)'
 };
-function cssFilter(){return filters[$('filter').value]+' brightness('+(+$('brightness').value/100)+') contrast('+(+$('contrast').value/100)+') saturate('+(+$('saturation').value/100)+')'}
+function cssFilter(){const base=filters[$('filter').value];return (base==='none'?'':base)+' brightness('+(+$('brightness').value/100)+') contrast('+(+$('contrast').value/100)+') saturate('+(+$('saturation').value/100)+')'}
 function updatePreview(){video.style.filter=cssFilter();video.playbackRate=+$('speed').value;videoBg.playbackRate=video.playbackRate;updateFormatPreview();renderTextPreview()}
 video.addEventListener('play',()=>{if($('fitMode').value==='blur')videoBg.play().catch(()=>{})});
 video.addEventListener('pause',()=>videoBg.pause());
