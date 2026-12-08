@@ -1939,10 +1939,13 @@ document.addEventListener("click",async evento=>{
  accountIntro.className="bv-dashboard";
  accountIntro.innerHTML='<div class="bv-dashboard-kicker">MEDIABOX · ÁREA PESSOAL</div><h2>Conta e progresso</h2><p>Acompanhe suas conquistas e abra a prévia avançada dos seus arquivos neste dispositivo.</p>';
  if(accountLinks)accountLinks.classList.add("bv-account-links");
+ const videoEditorLink=document.createElement("section");
+ videoEditorLink.className="card";
+ videoEditorLink.innerHTML='<div class="section-head"><div class="section-icon">🎬</div><div><h2>Editor de vídeo</h2><p>Shorts, Reels, TikTok, Feed e YouTube com prévia e exportação MP4.</p></div></div><a class="primary" href="/editor-video" style="display:block;text-align:center;text-decoration:none;padding:15px;border-radius:14px">Abrir MEDIABOX Studio</a>';
  const equalizerLink=document.createElement("section");
  equalizerLink.className="card";
  equalizerLink.innerHTML='<div class="section-head"><div class="section-icon">🎚️</div><div><h2>Equalizador de áudio</h2><p>Equalizador PRO de 10 bandas, prévia e exportação.</p></div></div><a class="primary" href="/ferramentas/equalizador" style="display:block;text-align:center;text-decoration:none;padding:15px;border-radius:14px">Abrir Equalizador PRO</a>';
- addPage("ferramentas","Ferramentas",[toolsIntro,maths,browser,equalizerLink,legal,footer]);
+ addPage("ferramentas","Ferramentas",[toolsIntro,maths,browser,videoEditorLink,equalizerLink,legal,footer]);
  if(accountControls)accountControls.classList.add("bv-account-actions");
  addPage("conta","Conta e conquistas",[accountIntro,settingsButton,accountControls,accountLinks]);
  const reviewCard=document.createElement("section");reviewCard.className="card";reviewCard.id="bv-reviews";
@@ -4143,6 +4146,11 @@ r5.innerText=a===0?(b===c?"Infinitas soluções":"Sem solução"):"x = "+((c-b)/
 
 
 
+
+
+# Registra as ferramentas extras e o editor de vídeo no mesmo servidor Flask.
+from mediabox_features import register_features
+register_features(app, BASE_DIR, PASTA, log)
 
 
 if __name__ == "__main__":
