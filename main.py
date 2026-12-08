@@ -651,8 +651,8 @@ def formatar_video_social(caminho_original, proporcao="original", enquadramento=
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, timeout=20, check=False
         )
-        saida_meta = (metadados.stderr or "") + "\\n" + (metadados.stdout or "")
-        match_duracao = re.search(r"Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)", saida_meta)
+        saida_meta = (metadados.stderr or "") + "\n" + (metadados.stdout or "")
+        match_duracao = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", saida_meta)
         if match_duracao:
             hh, mm, ss = match_duracao.groups()
             duracao = int(hh) * 3600 + int(mm) * 60 + float(ss)
