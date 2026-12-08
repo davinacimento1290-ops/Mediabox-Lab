@@ -4148,9 +4148,9 @@ r5.innerText=a===0?(b===c?"Infinitas soluções":"Sem solução"):"x = "+((c-b)/
 
 
 
-# Registra as ferramentas extras e o editor de vídeo no mesmo servidor Flask.
-from mediabox_features import register_features
-register_features(app, BASE_DIR, PASTA, log)
+# Registra somente o editor de vídeo; as demais ferramentas já pertencem ao app principal.
+from mediabox_features import register_video_editor
+register_video_editor(app, BASE_DIR, PASTA, log)
 
 
 if __name__ == "__main__":
