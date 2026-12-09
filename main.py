@@ -1945,7 +1945,7 @@ button{min-height:48px;border-radius:13px;touch-action:manipulation}button:activ
     </section>
   </section>
 </div>
-<div class="topline"><div class="brand"><img class="brand-mark" src="/brand/bluevision-mark.svg" alt="MEDIABOX"><div><div class="brand-name">MEDIABOX</div><div class="brand-sub">VIDEO STUDIO</div></div></div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><a class="pill" href="/admin" style="text-decoration:none">🔐 ADMIN CONTROL</a></div></div>
+<div class="topline"><div class="brand"><img class="brand-mark" src="/brand/bluevision-mark.svg" alt="MEDIABOX"><div><div class="brand-name">MEDIABOX</div><div class="brand-sub">VIDEO STUDIO</div></div></div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><a class="pill" href="/terminal" style="text-decoration:none">⌘ TERMINAL PRO</a><a class="pill" href="/admin" style="text-decoration:none">🔐 ADMIN CONTROL</a></div></div>
 
 
 <div id="mb-settings" hidden>
