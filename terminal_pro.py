@@ -357,10 +357,17 @@ def register(app):
             wid = workspace()
             path = clean_path((request.get_json(silent=True) or {}).get("path", "main.py"))
             with db().begin() as conn:
-                row = conn.execute(text("SELECT content FROM mb_terminal_files WHERE workspace_id=:w AND path=:p"), {"w": wid, "p": path}).fetchone()
+                row = conn.execute(text("SELECT content,size,object_key FROM mb_terminal_files WHERE workspace_id=:w AND path=:p"), {"w": wid, "p": path}).fetchone()
                 if not row:
                     return jsonify({"error": "Salve o arquivo antes de executar."}), 404
-                code = row[0]
+                code = row[0] or ""
+                if row[2]:
+                    if not (s3 and s3_bucket):
+                        return jsonify({"error": "O arquivo está no Bucket, mas o armazenamento S3 não está disponível."}), 503
+                    obj = s3.get_object(Bucket=s3_bucket, Key=row[2])
+                    code = obj["Body"].read().decode("utf-8")
+                if not isinstance(code, str) or not code.strip():
+                    return jsonify({"error": "O arquivo está vazio. Insira e salve o código Python antes de executar."}), 400
                 if len(code.encode("utf-8")) > MAX_CODE_BYTES:
                     return jsonify({"error": "O código ultrapassa 64 KB por execução."}), 413
                 packages = get_packages(conn, wid)
