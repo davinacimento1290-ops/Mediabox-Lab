@@ -73,11 +73,47 @@ function validateInput(body) {
 async function executeJob(job, code, packages) {
   let sandbox;
   try {
-    sandbox = await Sandbox.create(pythonTemplate, {
+    const sandboxOptions = {
       networkIsolation: "ISOLATED",
       idleTimeoutMinutes: 1,
       resources: { cpu: 1, memoryGB: 1 }
-    });
+    };
+
+    // Prefer the cached Python image. If Railway cannot build its template,
+    // fall back to the standard Ubuntu sandbox and prepare Python at runtime.
+    try {
+      sandbox = await Sandbox.create(pythonTemplate, sandboxOptions);
+    } catch (templateError) {
+      const templateId = templateError?.templateId ? ` (${templateError.templateId})` : "";
+      job.stderr = appendOutput(
+        job.stderr,
+        `[template] ${templateError?.name || "Error"}${templateId}: ${templateError?.message || String(templateError)}\\n`
+      );
+      job.phase = "prepare";
+      sandbox = await Sandbox.create(sandboxOptions);
+      job.sandbox = sandbox;
+
+      const prepare = sandbox.exec(
+        "set -e; if ! command -v python3 >/dev/null 2>&1; then apt-get update && apt-get install -y python3 python3-pip; elif ! python3 -m pip --version >/dev/null 2>&1; then apt-get update && apt-get install -y python3-pip; fi; python3 --version; python3 -m pip --version",
+        {
+          timeoutSec: 180,
+          ephemeral: true,
+          maxOutputBytes: 24000,
+          onStdout: chunk => { job.stdout = appendOutput(job.stdout, chunk); },
+          onStderr: chunk => { job.stderr = appendOutput(job.stderr, chunk); }
+        }
+      );
+      job.execHandle = prepare;
+      const prepared = await prepare;
+      job.execHandle = null;
+      if (prepared.exitCode !== 0 || prepared.timedOut) {
+        throw new Error(
+          prepared.timedOut
+            ? "Tempo limite ao preparar Python no ambiente Ubuntu."
+            : "A imagem padrão não conseguiu disponibilizar Python e PIP: " + (prepared.stderr || "erro sem detalhes")
+        );
+      }
+    }
     job.sandbox = sandbox;
     if (job.cancelled) throw new Error("Execução cancelada.");
 
