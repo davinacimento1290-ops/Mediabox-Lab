@@ -4,6 +4,7 @@ Serviço separado de execução Python para o MEDIABOX Terminal PRO.
 
 ## Runtime
 - Node.js 22+
+- `RAILWAY_TOKEN`: token de projeto Railway do ambiente de staging, com acesso à API de Sandboxes.
 - Railway TypeScript SDK (pacote npm railway)
 - Railway Sandboxes: uma VM Linux isolada por execução
 
