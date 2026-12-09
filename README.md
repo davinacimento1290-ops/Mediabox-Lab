@@ -24,3 +24,38 @@ Variáveis usadas pelo projeto incluem:
 
 ## Build Android
 O workflow em `.github/workflows/build.yml` compila o APK de depuração por GitHub Actions.
+
+## MEDIABOX Terminal PRO
+
+A interface do Terminal PRO fica em `/terminal` e inclui:
+- Editor de arquivos Python com salvamento no workspace.
+- Execução remota via serviço separado `terminal-runner`.
+- Saída padrão, erros, histórico básico de execuções e cancelamento.
+- Gerenciador de dependências por projeto (PIP instala os pacotes no sandbox de cada execução).
+- Gerenciador de arquivos com limite de 100 arquivos e 512 KB por arquivo.
+- Workspace anônimo separado por sessão do navegador, com token CSRF nas operações de escrita.
+
+### Variáveis da API MEDIABOX
+
+Configure no serviço Flask:
+- `TERMINAL_DATABASE_URL`: PostgreSQL dedicado do Terminal PRO. Se omitido, o código usa SQLite local apenas como contingência; em Railway sem volume, esse modo não é durável.
+- `MEDIABOX_TERMINAL_RUNNER_URL`: URL pública HTTPS do serviço Runner, sem barra final.
+- `TERMINAL_RUNNER_SECRET`: segredo aleatório compartilhado entre API e Runner.
+
+### Variáveis do Runner
+
+Configure no serviço `mediabox-terminal-runner`:
+- Root Directory: `/terminal-runner`
+- Build Command: `npm install`
+- Start Command: `npm start`
+- `TERMINAL_RUNNER_SECRET`: o mesmo segredo privado configurado na API.
+
+O Runner usa Railway Sandboxes; a disponibilidade do recurso precisa estar habilitada no workspace Railway. O sandbox é descartável, sem acesso à rede privada do projeto, com limite de CPU/memória, 90 s de execução, 120 s para PIP e até três execuções simultâneas por instância.
+
+### Observações operacionais
+
+- O serviço web principal não executa código enviado por usuários.
+- O Runner exige autenticação de serviço e valida os nomes dos pacotes.
+- O modo SQLite local serve somente para desenvolvimento/contingência. Para persistência entre deploys, conecte PostgreSQL.
+- A URL `/terminal` só libera execução depois que as variáveis do Runner e do PostgreSQL estiverem configuradas.
+- Ainda é necessário configurar os recursos no Railway e validar a execução real no ambiente de staging antes de produção.
