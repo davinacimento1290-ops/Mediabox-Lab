@@ -97,7 +97,7 @@ def register(app):
             with engine.begin() as conn:
                 conn.execute(text("""CREATE TABLE IF NOT EXISTS mb_terminal_files (
                     workspace_id VARCHAR(80) NOT NULL, path VARCHAR(180) NOT NULL,
-                    content TEXT NOT NULL, size INTEGER NOT NULL, updated_at VARCHAR(40) NOT NULL,
+                    content TEXT NOT NULL, object_key VARCHAR(400), size INTEGER NOT NULL, updated_at VARCHAR(40) NOT NULL,
                     PRIMARY KEY (workspace_id, path))"""))
                 conn.execute(text("""CREATE TABLE IF NOT EXISTS mb_terminal_projects (
                     workspace_id VARCHAR(80) PRIMARY KEY, packages TEXT NOT NULL DEFAULT '[]',
@@ -112,6 +112,21 @@ def register(app):
         except Exception:
             log.exception("Terminal PRO database initialization failed")
             engine = None
+    s3 = None
+    s3_bucket = os.environ.get("AWS_S3_BUCKET_NAME", "").strip()
+    if s3_bucket:
+        try:
+            import boto3
+            s3 = boto3.client(
+                "s3",
+                endpoint_url=os.environ.get("AWS_ENDPOINT_URL") or None,
+                region_name=os.environ.get("AWS_DEFAULT_REGION", "us-west-2"),
+                aws_access_key_id=os.environ.get("AWS_ACCESS_KEY_ID"),
+                aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY")
+            )
+        except Exception:
+            log.exception("Terminal PRO object storage initialization failed")
+            s3 = None
     runner_url = os.environ.get("MEDIABOX_TERMINAL_RUNNER_URL", "").rstrip("/")
     runner_secret = os.environ.get("TERMINAL_RUNNER_SECRET", "")
     job_lock = threading.Lock()
@@ -217,7 +232,7 @@ def register(app):
                 ensure_project(conn, wid)
                 packages = get_packages(conn, wid)
             return jsonify({"ok": True, "csrf": csrf, "packages": packages,
-                "storage_message": "PostgreSQL persistente." if persistent else "Armazenamento local de contingência; pode ser perdido em novo deploy."})
+                "storage_message": ("PostgreSQL + bucket S3 persistentes." if persistent and s3 else "PostgreSQL persistente; arquivos no banco." if persistent else "Armazenamento local de contingência; pode ser perdido em novo deploy.")})
         except Exception as exc:
             log.exception("Terminal bootstrap failed")
             return jsonify({"error": str(exc)}), 503
@@ -229,10 +244,14 @@ def register(app):
             with db().begin() as conn:
                 if request.args.get("path"):
                     path = clean_path(request.args["path"])
-                    row = conn.execute(text("SELECT content,size FROM mb_terminal_files WHERE workspace_id=:w AND path=:p"), {"w": wid, "p": path}).fetchone()
+                    row = conn.execute(text("SELECT content,size,object_key FROM mb_terminal_files WHERE workspace_id=:w AND path=:p"), {"w": wid, "p": path}).fetchone()
                     if not row:
                         return jsonify({"error": "Arquivo não encontrado."}), 404
-                    return jsonify({"path": path, "content": row[0], "size": row[1]})
+                    content = row[0]
+                    if row[2] and s3 and s3_bucket:
+                        obj = s3.get_object(Bucket=s3_bucket, Key=row[2])
+                        content = obj["Body"].read().decode("utf-8")
+                    return jsonify({"path": path, "content": content, "size": row[1]})
                 return jsonify({"files": file_list(conn, wid)})
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
@@ -252,9 +271,12 @@ def register(app):
             with db().begin() as conn:
                 ensure_project(conn, wid)
                 if action == "delete":
+                    old = conn.execute(text("SELECT object_key FROM mb_terminal_files WHERE workspace_id=:w AND path=:p"), {"w": wid, "p": path}).fetchone()
                     result = conn.execute(text("DELETE FROM mb_terminal_files WHERE workspace_id=:w AND path=:p"), {"w": wid, "p": path})
                     if result.rowcount == 0:
                         return jsonify({"error": "Arquivo não encontrado."}), 404
+                    if old and old[0] and s3 and s3_bucket:
+                        s3.delete_object(Bucket=s3_bucket, Key=old[0])
                     return jsonify({"ok": True})
                 if action != "save":
                     return jsonify({"error": "Ação inválida."}), 400
@@ -269,10 +291,17 @@ def register(app):
                 if not exists and count >= MAX_FILES:
                     return jsonify({"error": "Limite de 100 arquivos por workspace."}), 409
                 stamp = now()
-                conn.execute(text("""INSERT INTO mb_terminal_files(workspace_id,path,content,size,updated_at)
-                    VALUES(:w,:p,:c,:s,:n) ON CONFLICT(workspace_id,path) DO UPDATE SET
-                    content=excluded.content,size=excluded.size,updated_at=excluded.updated_at"""),
-                    {"w": wid, "p": path, "c": content, "s": size, "n": stamp})
+                object_key = None
+                stored_content = content
+                if s3 and s3_bucket:
+                    object_key = "workspaces/" + wid + "/" + path
+                    s3.put_object(Bucket=s3_bucket, Key=object_key, Body=content.encode("utf-8"),
+                                  ContentType="text/plain; charset=utf-8")
+                    stored_content = ""
+                conn.execute(text("""INSERT INTO mb_terminal_files(workspace_id,path,content,object_key,size,updated_at)
+                    VALUES(:w,:p,:c,:k,:s,:n) ON CONFLICT(workspace_id,path) DO UPDATE SET
+                    content=excluded.content,object_key=excluded.object_key,size=excluded.size,updated_at=excluded.updated_at"""),
+                    {"w": wid, "p": path, "c": stored_content, "k": object_key, "s": size, "n": stamp})
                 conn.execute(text("UPDATE mb_terminal_projects SET updated_at=:n WHERE workspace_id=:w"), {"n": stamp, "w": wid})
             return jsonify({"ok": True, "path": path, "size": size})
         except ValueError as exc:
