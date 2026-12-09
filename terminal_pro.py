@@ -83,7 +83,7 @@ def register(app):
         database_url = "postgresql+psycopg://" + database_url[len("postgres://"):]
     elif database_url.startswith("postgresql://"):
         database_url = "postgresql+psycopg://" + database_url[len("postgresql://"):]
-    persistent = bool(database_url)
+    persistent = bool(database_url and not database_url.startswith("sqlite:"))
     if not database_url:
         data_dir = os.environ.get("MEDIABOX_TERMINAL_DATA_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "instance")
         os.makedirs(data_dir, exist_ok=True)
