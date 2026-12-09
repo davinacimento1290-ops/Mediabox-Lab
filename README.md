@@ -39,6 +39,8 @@ A interface do Terminal PRO fica em `/terminal` e inclui:
 
 Configure no serviço Flask:
 - `TERMINAL_DATABASE_URL`: PostgreSQL dedicado do Terminal PRO. Se omitido, o código usa SQLite local apenas como contingência; em Railway sem volume, esse modo não é durável.
+- `MEDIABOX_SECRET_KEY`: chave estável de sessão Flask para preservar os cookies assinados entre reinicializações.
+- Para o bucket S3 Railway: `AWS_ENDPOINT_URL`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_S3_BUCKET_NAME` e `AWS_DEFAULT_REGION`.
 - `MEDIABOX_TERMINAL_RUNNER_URL`: URL pública HTTPS do serviço Runner, sem barra final.
 - `TERMINAL_RUNNER_SECRET`: segredo aleatório compartilhado entre API e Runner.
 
