@@ -114,15 +114,15 @@ def register(app):
             engine = None
     s3 = None
     s3_bucket = os.environ.get("AWS_S3_BUCKET_NAME", "").strip()
-    if s3_bucket:
+    if s3_bucket and os.environ.get("AWS_ENDPOINT_URL") and os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"):
         try:
             import boto3
             s3 = boto3.client(
                 "s3",
-                endpoint_url=os.environ.get("AWS_ENDPOINT_URL") or None,
+                endpoint_url=os.environ["AWS_ENDPOINT_URL"],
                 region_name=os.environ.get("AWS_DEFAULT_REGION", "us-west-2"),
-                aws_access_key_id=os.environ.get("AWS_ACCESS_KEY_ID"),
-                aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY")
+                aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
+                aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"]
             )
         except Exception:
             log.exception("Terminal PRO object storage initialization failed")
