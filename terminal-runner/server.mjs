@@ -14,6 +14,7 @@ const JOB_TTL_MS = 60 * 60 * 1000;
 const jobs = new Map();
 
 const pythonTemplate = Sandbox.template().withPackages("python3", "python3-pip");
+const appendOutput = (current, chunk) => (current + String(chunk)).slice(-48000);
 
 function send(res, status, payload) {
   const body = JSON.stringify(payload);
@@ -89,13 +90,16 @@ async function executeJob(job, code, packages) {
 
     if (packages.length) {
       job.phase = "pip";
-      const install = await sandbox.exec(
+      const installHandle = sandbox.exec(
         "python3 -m pip install --disable-pip-version-check --no-input --target /workspace/packages " +
           packages.map((name) => "'" + name + "'").join(" "),
-        { timeoutSec: INSTALL_TIMEOUT_SEC, ephemeral: true, maxOutputBytes: 48000 }
+        { timeoutSec: INSTALL_TIMEOUT_SEC, ephemeral: true, maxOutputBytes: 48000,
+          onStdout: chunk => { job.stdout = appendOutput(job.stdout, chunk); },
+          onStderr: chunk => { job.stderr = appendOutput(job.stderr, chunk); } }
       );
-      job.stdout = String(install.stdout || "").slice(-48000);
-      job.stderr = String(install.stderr || "").slice(-48000);
+      job.execHandle = installHandle;
+      const install = await installHandle;
+      job.execHandle = null;
       if (job.cancelled) throw new Error("Execução cancelada.");
       if (install.exitCode !== 0 || install.timedOut) {
         job.exitCode = install.exitCode;
@@ -107,13 +111,16 @@ async function executeJob(job, code, packages) {
 
     if (job.cancelled) throw new Error("Execução cancelada.");
     job.phase = "execute";
-    const result = await sandbox.exec("python3 -I /workspace/runner.py", {
+    const runHandle = sandbox.exec("python3 -I /workspace/runner.py", {
       timeoutSec: EXEC_TIMEOUT_SEC,
       ephemeral: true,
-      maxOutputBytes: 48000
+      maxOutputBytes: 48000,
+      onStdout: chunk => { job.stdout = appendOutput(job.stdout, chunk); },
+      onStderr: chunk => { job.stderr = appendOutput(job.stderr, chunk); }
     });
-    job.stdout = String(result.stdout || "").slice(-48000);
-    job.stderr = String(result.stderr || "").slice(-48000);
+    job.execHandle = runHandle;
+    const result = await runHandle;
+    job.execHandle = null;
     job.exitCode = result.exitCode;
     job.truncated = Boolean(result.truncated);
     if (job.cancelled) {
@@ -176,7 +183,7 @@ const server = http.createServer(async (req, res) => {
       const job = {
         id: input.jobId, status: "queued", phase: "queued", stdout: "", stderr: "",
         exitCode: null, error: "", truncated: false, cancelled: false,
-        sandbox: null, createdAt: Date.now(), finishedAt: null
+        sandbox: null, execHandle: null, createdAt: Date.now(), finishedAt: null
       };
       jobs.set(job.id, job);
       setImmediate(() => {
@@ -202,6 +209,7 @@ const server = http.createServer(async (req, res) => {
     job.status = "cancelled";
     job.error = "Execução interrompida pelo usuário.";
     job.finishedAt = Date.now();
+    if (job.execHandle) await job.execHandle.kill().catch(() => {});
     if (job.sandbox) await job.sandbox.destroy().catch(() => {});
     return send(res, 200, publicJob(job));
   }
