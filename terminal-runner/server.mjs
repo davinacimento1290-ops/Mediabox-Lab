@@ -10,8 +10,8 @@ const MAX_PACKAGES = 12;
 const EXEC_TIMEOUT_SEC = 90;
 const INSTALL_TIMEOUT_SEC = 120;
 const MAX_CONCURRENT_RUNS = 3;
-const MAX_OUTPUT_BYTES = 48_000;
-let activeRuns = 0;
+const JOB_TTL_MS = 60 * 60 * 1000;
+const jobs = new Map();
 
 const pythonTemplate = Sandbox.template().withPackages("python3", "python3-pip");
 
@@ -44,11 +44,8 @@ async function readJson(req) {
     if (size > MAX_BODY_BYTES) throw Object.assign(new Error("Corpo da requisição muito grande."), { status: 413 });
     chunks.push(chunk);
   }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    throw Object.assign(new Error("JSON inválido."), { status: 400 });
-  }
+  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  catch { throw Object.assign(new Error("JSON inválido."), { status: 400 }); }
 }
 
 function validateInput(body) {
@@ -67,10 +64,12 @@ function validateInput(body) {
       throw Object.assign(new Error("Nome de pacote inválido."), { status: 400 });
     }
   }
-  return { code: body.code, packages: [...new Set(packages)] };
+  const jobId = typeof body.jobId === "string" && /^[a-f0-9-]{16,64}$/i.test(body.jobId)
+    ? body.jobId : crypto.randomUUID();
+  return { jobId, code: body.code, packages: [...new Set(packages)] };
 }
 
-async function executePython({ code, packages }) {
+async function executeJob(job, code, packages) {
   let sandbox;
   try {
     sandbox = await Sandbox.create(pythonTemplate, {
@@ -78,6 +77,8 @@ async function executePython({ code, packages }) {
       idleTimeoutMinutes: 1,
       resources: { cpu: 1, memoryGB: 1 }
     });
+    job.sandbox = sandbox;
+    if (job.cancelled) throw new Error("Execução cancelada.");
 
     await sandbox.exec("mkdir -p /workspace/packages", { timeoutSec: 10, ephemeral: true });
     await sandbox.files.write("/workspace/main.py", code);
@@ -87,58 +88,124 @@ async function executePython({ code, packages }) {
     );
 
     if (packages.length) {
+      job.phase = "pip";
       const install = await sandbox.exec(
         "python3 -m pip install --disable-pip-version-check --no-input --target /workspace/packages " +
           packages.map((name) => "'" + name + "'").join(" "),
-        { timeoutSec: INSTALL_TIMEOUT_SEC, ephemeral: true, maxOutputBytes: MAX_OUTPUT_BYTES }
+        { timeoutSec: INSTALL_TIMEOUT_SEC, ephemeral: true, maxOutputBytes: 48000 }
       );
+      job.stdout = String(install.stdout || "").slice(-48000);
+      job.stderr = String(install.stderr || "").slice(-48000);
+      if (job.cancelled) throw new Error("Execução cancelada.");
       if (install.exitCode !== 0 || install.timedOut) {
-        return {
-          ok: false, phase: "pip", exitCode: install.exitCode,
-          stdout: String(install.stdout || ""), stderr: String(install.stderr || ""),
-          timedOut: Boolean(install.timedOut), truncated: Boolean(install.truncated)
-        };
+        job.exitCode = install.exitCode;
+        job.status = install.timedOut ? "failed" : "failed";
+        job.error = install.timedOut ? "Tempo limite da instalação PIP excedido." : "Falha ao instalar dependências.";
+        return;
       }
     }
 
+    if (job.cancelled) throw new Error("Execução cancelada.");
+    job.phase = "execute";
     const result = await sandbox.exec("python3 -I /workspace/runner.py", {
       timeoutSec: EXEC_TIMEOUT_SEC,
       ephemeral: true,
-      maxOutputBytes: MAX_OUTPUT_BYTES
+      maxOutputBytes: 48000
     });
-    return {
-      ok: result.exitCode === 0 && !result.timedOut,
-      phase: "execute", exitCode: result.exitCode,
-      stdout: String(result.stdout || ""), stderr: String(result.stderr || ""),
-      timedOut: Boolean(result.timedOut), truncated: Boolean(result.truncated)
-    };
+    job.stdout = String(result.stdout || "").slice(-48000);
+    job.stderr = String(result.stderr || "").slice(-48000);
+    job.exitCode = result.exitCode;
+    job.truncated = Boolean(result.truncated);
+    if (job.cancelled) {
+      job.status = "cancelled";
+      return;
+    }
+    job.status = result.exitCode === 0 && !result.timedOut ? "succeeded" : "failed";
+    if (result.timedOut) job.error = "Tempo limite de execução de 90 segundos excedido.";
+  } catch (error) {
+    if (job.cancelled) {
+      job.status = "cancelled";
+      job.error = "Execução interrompida.";
+    } else {
+      job.status = "failed";
+      job.error = "Falha ao preparar ou executar o ambiente Python.";
+      job.stderr = (job.stderr + "\n" + String(error?.message || error)).slice(-48000);
+    }
   } finally {
     if (sandbox) await sandbox.destroy().catch(() => {});
+    job.sandbox = null;
+    job.finishedAt = Date.now();
+    if (job.status === "running") job.status = job.cancelled ? "cancelled" : "failed";
   }
+}
+
+function cleanJobs() {
+  const now = Date.now();
+  for (const [id, job] of jobs) {
+    if (job.finishedAt && now - job.finishedAt > JOB_TTL_MS) jobs.delete(id);
+  }
+}
+
+function publicJob(job) {
+  return {
+    jobId: job.id, status: job.status, phase: job.phase,
+    stdout: job.stdout, stderr: job.stderr, exitCode: job.exitCode,
+    error: job.error, truncated: Boolean(job.truncated),
+    createdAt: new Date(job.createdAt).toISOString(),
+    finishedAt: job.finishedAt ? new Date(job.finishedAt).toISOString() : null
+  };
 }
 
 const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && req.url === "/health") {
-    return send(res, 200, { status: "ok", service: "mediabox-terminal-runner", activeRuns, capacity: MAX_CONCURRENT_RUNS });
-  }
-  if (req.method !== "POST" || req.url !== "/v1/run") return send(res, 404, { error: "Rota não encontrada." });
-  if (!authorized(req)) return send(res, 401, { error: "Não autorizado." });
-  if (activeRuns >= MAX_CONCURRENT_RUNS) return send(res, 429, { error: "Limite de execuções simultâneas atingido. Tente novamente." });
-
-  activeRuns += 1;
-  const runId = crypto.randomUUID();
-  try {
-    const body = validateInput(await readJson(req));
-    const result = await executePython(body);
-    return send(res, result.ok ? 200 : 422, { runId, ...result });
-  } catch (error) {
-    return send(res, error.status || 500, {
-      runId,
-      error: error.status ? error.message : "Falha ao preparar o ambiente Python."
+    return send(res, 200, {
+      status: "ok", service: "mediabox-terminal-runner",
+      activeRuns: [...jobs.values()].filter(j => ["queued", "running"].includes(j.status)).length,
+      capacity: MAX_CONCURRENT_RUNS
     });
-  } finally {
-    activeRuns = Math.max(0, activeRuns - 1);
   }
+  if (!authorized(req)) return send(res, 401, { error: "Não autorizado." });
+
+  if (req.method === "POST" && req.url === "/v1/jobs") {
+    try {
+      cleanJobs();
+      const input = validateInput(await readJson(req));
+      if (jobs.has(input.jobId)) return send(res, 409, { error: "ID de execução já utilizado." });
+      const active = [...jobs.values()].filter(j => ["queued", "running"].includes(j.status)).length;
+      if (active >= MAX_CONCURRENT_RUNS) return send(res, 429, { error: "Limite de execuções simultâneas atingido." });
+      const job = {
+        id: input.jobId, status: "queued", phase: "queued", stdout: "", stderr: "",
+        exitCode: null, error: "", truncated: false, cancelled: false,
+        sandbox: null, createdAt: Date.now(), finishedAt: null
+      };
+      jobs.set(job.id, job);
+      setImmediate(() => {
+        if (job.cancelled) { job.status = "cancelled"; job.finishedAt = Date.now(); return; }
+        job.status = "running";
+        executeJob(job, input.code, input.packages).catch(() => {});
+      });
+      return send(res, 202, publicJob(job));
+    } catch (error) {
+      return send(res, error.status || 500, { error: error.status ? error.message : "Falha ao criar execução." });
+    }
+  }
+
+  const match = req.url.match(/^\/v1\/jobs\/([a-f0-9-]{16,64})(?:\/(stop))?$/i);
+  if (!match) return send(res, 404, { error: "Rota não encontrada." });
+  const job = jobs.get(match[1]);
+  if (!job) return send(res, 404, { error: "Execução não encontrada ou expirada." });
+
+  if (req.method === "GET" && !match[2]) return send(res, 200, publicJob(job));
+  if (req.method === "POST" && match[2] === "stop") {
+    if (["succeeded", "failed", "cancelled"].includes(job.status)) return send(res, 409, { error: "A execução já terminou." });
+    job.cancelled = true;
+    job.status = "cancelled";
+    job.error = "Execução interrompida pelo usuário.";
+    job.finishedAt = Date.now();
+    if (job.sandbox) await job.sandbox.destroy().catch(() => {});
+    return send(res, 200, publicJob(job));
+  }
+  return send(res, 405, { error: "Método não permitido." });
 });
 
 server.requestTimeout = 150_000;
