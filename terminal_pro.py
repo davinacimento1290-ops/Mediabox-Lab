@@ -91,7 +91,7 @@ def register(app):
     engine = None
     if create_engine:
         try:
-            engine = create_engine(database_url, pool_pre_ping=True, future=True)
+            engine = create_engine(database_url, pool_pre_ping=True, future=True, connect_args={"check_same_thread": False} if database_url.startswith("sqlite:") else {})
             with engine.begin() as conn:
                 conn.execute(text("""CREATE TABLE IF NOT EXISTS mb_terminal_files (
                     workspace_id VARCHAR(80) NOT NULL, path VARCHAR(180) NOT NULL,
@@ -159,30 +159,34 @@ def register(app):
 
     def launch_job(job_id, wid, code, packages):
         def work():
+            headers = {"Authorization": "Bearer " + runner_secret}
             try:
                 with engine.begin() as conn:
                     conn.execute(text("UPDATE mb_terminal_jobs SET status='running',updated_at=:n WHERE id=:id AND workspace_id=:w"), {"n": now(), "id": job_id, "w": wid})
-                if not runner_url or not runner_secret:
-                    raise RuntimeError("Runner não configurado. Configure MEDIABOX_TERMINAL_RUNNER_URL e TERMINAL_RUNNER_SECRET no Railway.")
                 response = requests.post(
-                    runner_url + "/v1/run",
-                    json={"code": code, "packages": packages},
-                    headers={"Authorization": "Bearer " + runner_secret},
-                    timeout=(10, 145)
+                    runner_url + "/v1/jobs",
+                    json={"jobId": job_id, "code": code, "packages": packages},
+                    headers=headers,
+                    timeout=(10, 20)
                 )
-                try:
-                    payload = response.json()
-                except ValueError:
-                    payload = {}
-                status = "succeeded" if response.status_code == 200 and payload.get("ok") else "failed"
-                with engine.begin() as conn:
-                    conn.execute(text("""UPDATE mb_terminal_jobs SET status=:s,stdout=:o,stderr=:e,exit_code=:c,error=:err,updated_at=:n
-                        WHERE id=:id AND workspace_id=:w"""), {
-                        "s": status, "o": str(payload.get("stdout") or "")[-48000:],
-                        "e": str(payload.get("stderr") or "")[-48000:],
-                        "c": payload.get("exitCode"), "err": str(payload.get("error") or "")[:1000],
-                        "n": now(), "id": job_id, "w": wid
-                    })
+                if response.status_code != 202:
+                    raise RuntimeError("Runner recusou a execução: " + str(response.text)[:500])
+                while True:
+                    poll = requests.get(runner_url + "/v1/jobs/" + job_id, headers=headers, timeout=(8, 15))
+                    poll.raise_for_status()
+                    payload = poll.json()
+                    status = str(payload.get("status") or "running")
+                    with engine.begin() as conn:
+                        conn.execute(text("""UPDATE mb_terminal_jobs SET status=:s,stdout=:o,stderr=:e,exit_code=:c,error=:err,updated_at=:n
+                            WHERE id=:id AND workspace_id=:w"""), {
+                            "s": status, "o": str(payload.get("stdout") or "")[-48000:],
+                            "e": str(payload.get("stderr") or "")[-48000:],
+                            "c": payload.get("exitCode"), "err": str(payload.get("error") or "")[:1000],
+                            "n": now(), "id": job_id, "w": wid
+                        })
+                    if status in {"succeeded", "failed", "cancelled"}:
+                        break
+                    time.sleep(1.2)
             except Exception as exc:
                 log.exception("Terminal job %s failed", job_id)
                 with engine.begin() as conn:
@@ -366,5 +370,31 @@ def register(app):
     def terminal_pro_job_stop(job_id):
         if not csrf_ok():
             return jsonify({"error": "Sessão expirada. Atualize a página."}), 403
-        # Runner v1 is synchronous; do not pretend to stop a process that cannot be interrupted.
-        return jsonify({"error": "O cancelamento remoto será habilitado quando o Runner assíncrono estiver implantado."}), 501
+        try:
+            wid = workspace()
+            with db().begin() as conn:
+                row = conn.execute(text("SELECT status FROM mb_terminal_jobs WHERE id=:id AND workspace_id=:w"), {"id": job_id, "w": wid}).fetchone()
+            if not row:
+                return jsonify({"error": "Execução não encontrada."}), 404
+            if row[0] in {"succeeded", "failed", "cancelled"}:
+                return jsonify({"error": "A execução já terminou."}), 409
+            response = requests.post(
+                runner_url + "/v1/jobs/" + job_id + "/stop",
+                headers={"Authorization": "Bearer " + runner_secret},
+                timeout=(8, 15)
+            )
+            if response.status_code not in (200, 409):
+                return jsonify({"error": "O Runner não confirmou o cancelamento."}), 502
+            payload = response.json()
+            with db().begin() as conn:
+                conn.execute(text("""UPDATE mb_terminal_jobs SET status='cancelled',stdout=:o,stderr=:e,
+                    error=:err,updated_at=:n WHERE id=:id AND workspace_id=:w"""), {
+                    "o": str(payload.get("stdout") or "")[-48000:],
+                    "e": str(payload.get("stderr") or "")[-48000:],
+                    "err": str(payload.get("error") or "Execução interrompida.")[:1000],
+                    "n": now(), "id": job_id, "w": wid
+                })
+            return jsonify({"ok": True, "status": "cancelled"})
+        except Exception as exc:
+            log.exception("Terminal cancellation failed")
+            return jsonify({"error": str(exc)}), 502
