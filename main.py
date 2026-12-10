@@ -755,27 +755,28 @@ def formatar_video_social(caminho_original, proporcao="original", enquadramento=
         log.warning("Não foi possível ler a duração antes da conversão social.")
 
     largura, altura = presets[proporcao]
+    # Sempre produzir e mapear explicitamente o stream de vídeo.
+    # Com -vf + "-map 0:a?", o FFmpeg deixa de fazer o mapeamento
+    # automático e acabava gerando MP4 somente com áudio (tela preta).
     if enquadramento == "fit":
         filtro = (
-            f"scale={largura}:{altura}:force_original_aspect_ratio=decrease,"
-            f"pad={largura}:{altura}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
+            f"[0:v:0]scale={largura}:{altura}:force_original_aspect_ratio=decrease,"
+            f"pad={largura}:{altura}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[outv]"
         )
-        mapa_video = ["-vf", filtro]
     elif enquadramento == "fill":
         filtro = (
-            f"scale={largura}:{altura}:force_original_aspect_ratio=increase,"
-            f"crop={largura}:{altura},setsar=1"
+            f"[0:v:0]scale={largura}:{altura}:force_original_aspect_ratio=increase,"
+            f"crop={largura}:{altura},setsar=1[outv]"
         )
-        mapa_video = ["-vf", filtro]
     else:
         filtro = (
-            f"[0:v]split=2[bg][fg];"
+            f"[0:v:0]split=2[bg][fg];"
             f"[bg]scale={largura}:{altura}:force_original_aspect_ratio=increase,"
             f"crop={largura}:{altura},boxblur=24:8[background];"
             f"[fg]scale={largura}:{altura}:force_original_aspect_ratio=decrease[foreground];"
             f"[background][foreground]overlay=(W-w)/2:(H-h)/2,setsar=1[outv]"
         )
-        mapa_video = ["-filter_complex", filtro, "-map", "[outv]"]
+    mapa_video = ["-filter_complex", filtro, "-map", "[outv]"]
 
     raiz = os.path.splitext(caminho_original)[0]
     destino = raiz + "_MEDIABOX_" + proporcao + "_" + secrets.token_hex(4) + ".mp4"
