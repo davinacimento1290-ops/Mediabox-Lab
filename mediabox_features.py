@@ -271,13 +271,13 @@ window.addEventListener('beforeunload',clearLocalPlayers);
 <style>
 .studio{display:grid;gap:18px}.studio>.card{position:relative;overflow:hidden;border:1px solid #304b70;background:linear-gradient(145deg,rgba(19,31,54,.98),rgba(8,14,27,.98));box-shadow:0 16px 42px #0005}
 .studio h2{display:flex;align-items:center;gap:9px;font-size:19px;letter-spacing:.2px}.studio h2:before{content:"";width:5px;height:22px;border-radius:9px;background:linear-gradient(#70f0e6,#a28cff);display:inline-block}
-.stage{position:relative;background:radial-gradient(ellipse at center,#1b2940,#03060d 70%);border:1px solid #3b5275;border-radius:20px;padding:12px;box-shadow:inset 0 0 35px #0008}.stage video{display:block;width:100%;max-height:52vh;object-fit:contain;background:#000;border-radius:13px}
+.stage{position:relative;background:#05070c;border:1px solid #3b5275;border-radius:20px;padding:0;overflow:hidden;width:min(100%,420px);aspect-ratio:9/16;max-height:58vh;margin:12px auto;box-shadow:inset 0 0 35px #0008}.stage video{position:absolute;inset:0;display:block;width:100%;height:100%;max-height:none;object-fit:contain;background:#000;border-radius:0}.stage #previewBg{z-index:0;display:none;object-fit:cover;filter:blur(22px) brightness(.55);transform:scale(1.08);pointer-events:none}.stage #preview{z-index:1}.stage #empty{position:absolute;inset:0;z-index:4;display:grid;place-items:center;text-align:center;padding:20px;pointer-events:none}
 .track{border:1px solid #395274;background:linear-gradient(120deg,#101d32,#0a1221);border-radius:15px;padding:14px;margin:11px 0;box-shadow:0 7px 18px #0003}.trackhead{display:flex;justify-content:space-between;gap:8px;align-items:center}.trackhead b{color:#70f0e6}.track input{margin-bottom:4px}
 .studio input,.studio select{background:#080f1d;border-color:#354b6b}.studio input:focus,.studio select:focus{outline:2px solid #70f0e688;border-color:#70f0e6}
 .controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.controls label,.studio label{font-size:12px;color:#b7c8e0;font-weight:650}.controls input,.controls select{margin-top:6px}
 .layerrow{display:grid;grid-template-columns:1fr 1fr;gap:8px}.timeline{padding:15px;border:1px solid #3c5575;border-radius:16px;background:linear-gradient(120deg,#091323,#101b2c)}.timeline .bar{height:11px;border-radius:9px;background:linear-gradient(90deg,#70f0e6,#7b9cff,#c09aff);margin:12px 0;box-shadow:0 0 16px #70f0e633}
 .pill{display:inline-block;padding:6px 10px;border:1px solid #426184;border-radius:30px;color:#b9d8ff;font-size:11px;background:#102039}.status{white-space:pre-wrap;color:#70f0e6;font-size:13px;padding:10px 12px;background:#07121f;border:1px solid #263f5e;border-radius:12px;min-height:42px}.danger{background:#311724;color:#ffdce4;border:1px solid #6e3548}.smallbtn{width:auto;padding:8px 11px;margin:0}
-.previewtext{color:#fff;font-weight:900;text-shadow:0 2px 5px #000;font-size:28px;text-align:center;pointer-events:none;white-space:pre-wrap;overflow-wrap:anywhere;z-index:3}.text-overlay{position:absolute;inset:12px 12px 48px;display:flex;flex-direction:column;justify-content:center;align-items:center;pointer-events:none;text-align:center}.text-overlay .previewtext{width:100%;margin:0 0 6px}.hidden{display:none!important}
+.previewtext{color:#fff;font-weight:900;text-shadow:0 2px 5px #000;font-size:28px;text-align:center;pointer-events:none;white-space:pre-wrap;overflow-wrap:anywhere;z-index:3}.text-overlay{position:absolute;inset:0;z-index:3;display:flex;flex-direction:column;justify-content:center;align-items:center;pointer-events:none;text-align:center;padding:5%}.text-overlay .previewtext{width:100%;margin:0 0 6px}.hidden{display:none!important}
 #exportBtn{min-height:52px;font-size:16px;box-shadow:0 8px 25px #70f0e633}#exportBtn:disabled{opacity:.72;filter:saturate(.7)}#downloadResult a{display:block;padding:14px;border-radius:13px;background:#102d2a;border:1px solid #287e70;font-weight:800;text-align:center}
 @media(max-width:520px){.controls,.layerrow{grid-template-columns:1fr}.studio>.card{padding:14px}.track{padding:11px}}
 </style>
@@ -285,12 +285,12 @@ window.addEventListener('beforeunload',clearLocalPlayers);
 <section class="card">
 <h2>1. Seu projeto</h2>
 <label>Importar vídeo (MP4, MOV, WebM)</label><input id="videoFile" type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm">
-<div class="stage"><video id="preview" controls playsinline preload="metadata"></video><div id="textOverlay" class="text-overlay"></div><div id="empty" class="muted">Escolha um vídeo para começar a editar.</div></div>
+<div class="stage" id="previewStage"><video id="previewBg" muted playsinline preload="metadata" loop></video><video id="preview" controls playsinline preload="metadata"></video><div id="textOverlay" class="text-overlay"></div><div id="empty" class="muted">Escolha um vídeo para começar a editar.</div></div>
 <div class="timeline"><div class="trackhead"><b>LINHA DO TEMPO</b><span class="pill" id="durationLabel">00:00</span></div><div class="bar"></div><div class="controls"><label>Início (segundos)<input id="trimStart" type="number" min="0" step="0.1" value="0"></label><label>Fim (segundos)<input id="trimEnd" type="number" min="0" step="0.1" value="0"></label></div><p class="small">Defina o trecho que deseja exportar. O vídeo original não será alterado.</p></div>
 </section>
 <section class="card">
 <h2>2. Filtros e ajustes</h2>
-<div class="controls"><label>Filtro<select id="filter"><option value="none">Original</option><option value="cinema">Cinema</option><option value="bw">Preto e branco</option><option value="vintage">Vintage</option><option value="warm">Quente</option><option value="cool">Frio</option><option value="sepia">Sépia</option></select></label><label>Proporção<select id="ratio"><option value="original">Original</option><option value="9:16">Vertical 9:16</option><option value="1:1">Quadrado 1:1</option><option value="16:9">Paisagem 16:9</option></select></label><label>Brilho <span id="brightVal">100%</span><input id="brightness" type="range" min="50" max="160" value="100"></label><label>Contraste <span id="contrastVal">100%</span><input id="contrast" type="range" min="50" max="180" value="100"></label><label>Saturação <span id="satVal">100%</span><input id="saturation" type="range" min="0" max="200" value="100"></label><label>Velocidade<select id="speed"><option value="1">1x normal</option><option value="0.5">0,5x</option><option value="0.75">0,75x</option><option value="1.25">1,25x</option><option value="1.5">1,5x</option><option value="2">2x</option></select></label></div>
+<div class="controls"><label>Filtro<select id="filter"><option value="none">Original</option><option value="cinema">Cinema</option><option value="bw">Preto e branco</option><option value="vintage">Vintage</option><option value="warm">Quente</option><option value="cool">Frio</option><option value="sepia">Sépia</option></select></label><label>Formato de publicação<select id="ratio"><option value="shorts">YouTube Shorts · 9:16</option><option value="reels">Instagram Reels · 9:16</option><option value="tiktok">TikTok · 9:16</option><option value="feed4x5">Instagram Feed · 4:5</option><option value="square">Quadrado · 1:1</option><option value="youtube">YouTube · 16:9</option><option value="original">Manter proporção original</option></select></label><label>Enquadramento<select id="framing"><option value="fit">Vídeo inteiro · sem cortes</option><option value="blur">Fundo desfocado · sem cortes</option><option value="fill">Preencher · cortar bordas</option></select></label><label>Brilho <span id="brightVal">100%</span><input id="brightness" type="range" min="50" max="160" value="100"></label><label>Contraste <span id="contrastVal">100%</span><input id="contrast" type="range" min="50" max="180" value="100"></label><label>Saturação <span id="satVal">100%</span><input id="saturation" type="range" min="0" max="200" value="100"></label><label>Velocidade<select id="speed"><option value="1">1x normal</option><option value="0.5">0,5x</option><option value="0.75">0,75x</option><option value="1.25">1,25x</option><option value="1.5">1,5x</option><option value="2">2x</option></select></label></div>
 </section>
 <section class="card">
 <div class="trackhead"><h2>3. Camadas de texto</h2><button class="smallbtn" type="button" id="addText">＋ Adicionar texto</button></div>
@@ -303,17 +303,9 @@ window.addEventListener('beforeunload',clearLocalPlayers);
 <label>Volume da música <span id="volumeVal">80%</span></label><input id="volume" type="range" min="0" max="150" value="80">
 <p class="small">A trilha adicionada será usada como áudio do vídeo exportado.</p>
 </section>
-<section class="card" style="border:1px solid #70f0e6;background:linear-gradient(135deg,#12283a,#17152f)">
-<h2>✨ Edição automática por comando</h2>
-<p>Envie o vídeo e descreva o resultado. O MEDIABOX ajusta o estilo, texto, formato e procura uma faixa de áudio na sua biblioteca do servidor.</p>
-<label>O que você quer que o editor faça?</label>
-<textarea id="autoCommand" rows="4" maxlength="700" placeholder="Ex.: edição de carro cinematográfica, cortes dinâmicos, vertical 9:16, texto AGUDO MÁGICO e música chamada Energia Total"></textarea>
-<button type="button" id="autoApply">✨ Montar minha edição automaticamente</button>
-<p id="autoStatus" class="status">A edição será aplicada aos controles abaixo. Confira a prévia antes de exportar.</p>
-</section>
 <section class="card">
 <h2>5. Exportar projeto</h2>
-<div class="controls"><label>Qualidade<select id="quality"><option value="720">HD 720p</option><option value="1080">Full HD 1080p</option><option value="480">SD 480p</option></select></label><label>Nome do vídeo<input id="outputName" maxlength="60" value="mediabox_editado"></label></div>
+<div class="controls"><label>Qualidade<select id="quality"><option value="1080">Full HD 1080p</option><option value="720">HD 720p</option><option value="480">SD 480p</option></select></label><label>Nome do vídeo<input id="outputName" maxlength="60" value="mediabox_editado"></label></div><p id="targetInfo" class="small">Saída: 1080 × 1920 px · YouTube Shorts</p>
 <button type="button" id="exportBtn">🚀 Exportar vídeo MP4</button>
 <p id="exportStatus" class="status">Pronto para editar.</p>
 <div id="downloadResult"></div>
@@ -321,13 +313,37 @@ window.addEventListener('beforeunload',clearLocalPlayers);
 </div>
 <script>
 const $=id=>document.getElementById(id);
-const video=$('preview'),videoFile=$('videoFile'),tracks=$('textTracks');
+const video=$('preview'),previewBg=$('previewBg'),previewStage=$('previewStage'),videoFile=$('videoFile'),tracks=$('textTracks');
 let videoUrl=null,audioUrl=null,layerCount=0;
+const RATIO_PRESETS={shorts:[9,16,'YouTube Shorts'],reels:[9,16,'Instagram Reels'],tiktok:[9,16,'TikTok'],feed4x5:[4,5,'Instagram Feed'],square:[1,1,'Quadrado'],youtube:[16,9,'YouTube']};
+function updateAspectPreview(){
+ const key=$('ratio').value,preset=RATIO_PRESETS[key];
+ const ratio=preset?[preset[0],preset[1]]:(video.videoWidth&&video.videoHeight?[video.videoWidth,video.videoHeight]:[9,16]);
+ const q=Number($('quality').value||1080),framing=$('framing').value;
+ previewStage.style.aspectRatio=ratio[0]+'/'+ratio[1];
+ previewStage.style.maxWidth=Math.floor(Math.min(420,Math.max(220,window.innerHeight*.58)*ratio[0]/ratio[1]))+'px';
+ video.style.objectFit=framing==='fill'?'cover':'contain';
+ previewBg.style.display=framing==='blur'&&videoUrl?'block':'none';
+ if(framing==='blur'&&videoUrl){
+  if(previewBg.src!==video.src){previewBg.src=video.src;previewBg.load();}
+  if(!video.paused)previewBg.play().catch(()=>{});
+ }else previewBg.pause();
+ if(preset){
+  let w,h;if(ratio[0]<ratio[1]){w=q;h=Math.round((q*ratio[1]/ratio[0])/2)*2;}else{h=q;w=Math.round((q*ratio[0]/ratio[1])/2)*2;}
+  $('targetInfo').textContent='Saída: '+w+' × '+h+' px · '+preset[2]+' · '+framingLabel(framing);
+ }else $('targetInfo').textContent='Saída: proporção original · até '+q+' px de largura · '+framingLabel(framing);
+}
+function framingLabel(value){return value==='blur'?'fundo desfocado':value==='fill'?'corte para preencher':'sem cortes';}
+function syncPreviewBackground(){if(previewBg.src&&previewBg.readyState>=1&&Math.abs(previewBg.currentTime-video.currentTime)>.2){try{previewBg.currentTime=video.currentTime;}catch(_){}}}
 const filters={
  none:'none',cinema:'contrast(1.18) saturate(1.2) brightness(.94)',bw:'grayscale(1) contrast(1.12)',vintage:'sepia(.48) contrast(1.08) saturate(.82)',warm:'saturate(1.2) sepia(.16)',cool:'saturate(1.08) hue-rotate(12deg)',sepia:'sepia(1)'
 };
 function cssFilter(){return filters[$('filter').value]+' brightness('+(+$('brightness').value/100)+') contrast('+(+$('contrast').value/100)+') saturate('+(+$('saturation').value/100)+')'}
-function updatePreview(){video.style.filter=cssFilter();video.playbackRate=+$('speed').value;renderTextPreview()}
+function updatePreview(){video.style.filter=cssFilter();video.playbackRate=+$('speed').value;updateAspectPreview();renderTextPreview()}
+video.addEventListener('play',()=>{if($('framing').value==='blur')previewBg.playbackRate=video.playbackRate,previewBg.play().catch(()=>{});});
+video.addEventListener('pause',()=>previewBg.pause());
+video.addEventListener('seeked',syncPreviewBackground);
+previewBg.addEventListener('loadedmetadata',()=>{syncPreviewBackground();if(!video.paused&&$('framing').value==='blur')previewBg.play().catch(()=>{});});
 function renderTextPreview(){
  const overlay=$('textOverlay');overlay.replaceChildren();
  const now=video.currentTime||0;
@@ -350,10 +366,12 @@ videoFile.addEventListener('change',()=>{
  const file=videoFile.files[0];if(!file)return;
  if(videoUrl)URL.revokeObjectURL(videoUrl);
  videoUrl=URL.createObjectURL(file);video.src=videoUrl;$('empty').classList.add('hidden');
- video.onloadedmetadata=()=>{$('durationLabel').textContent=video.duration.toFixed(1)+'s';$('trimStart').max=video.duration;$('trimEnd').max=video.duration;$('trimEnd').value=video.duration.toFixed(1);$('trimStart').value=0};
+ video.onloadedmetadata=()=>{$('durationLabel').textContent=video.duration.toFixed(1)+'s';$('trimStart').max=video.duration;$('trimEnd').max=video.duration;$('trimEnd').value=video.duration.toFixed(1);$('trimStart').value=0;previewBg.src=videoUrl;previewBg.load();updateAspectPreview();};
  updatePreview();renderTextPreview();
 });
-video.addEventListener('timeupdate',renderTextPreview);
+video.addEventListener('timeupdate',()=>{renderTextPreview();syncPreviewBackground();});
+['ratio','framing','quality'].forEach(id=>$(id).addEventListener('change',updateAspectPreview));
+window.addEventListener('resize',updateAspectPreview);
 ['filter','brightness','contrast','saturation','speed'].forEach(id=>$(id).addEventListener('input',()=>{
  updatePreview();
  if(id==='brightness')$('brightVal').textContent=$('brightness').value+'%';
@@ -370,23 +388,6 @@ $('addText').addEventListener('click',()=>{
  div.querySelectorAll('input,select').forEach(el=>el.addEventListener('input',renderTextPreview));
  renderTextPreview();
 });
-let autoCuts=[];
-$('autoApply').addEventListener('click',async()=>{
- const command=$('autoCommand').value.trim(),file=videoFile.files[0];
- if(!file){$('autoStatus').textContent='Escolha seu vídeo primeiro.';return}
- if(!command){$('autoStatus').textContent='Descreva a edição desejada.';return}
- const btn=$('autoApply');btn.disabled=true;$('autoStatus').textContent='A Gemini está analisando o vídeo. Aguarde...';
- try{
-  const fd=new FormData();fd.append('video',file,file.name);fd.append('comando',command);fd.append('duracao',String(video.duration||0));
-  const resp=await fetch('/editor-video/analisar',{method:'POST',body:fd});const data=await resp.json();if(!resp.ok)throw new Error(data.erro||'Falha na análise.');
-  autoCuts=data.cortes||[];if(!autoCuts.length)throw new Error('A IA não encontrou trechos adequados.');
-  const set=(id,v)=>{const el=$(id);if(el){el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}))}};
-  set('trimStart',autoCuts[0].inicio);set('trimEnd',autoCuts[autoCuts.length-1].fim);
-  if(data.filtro)set('filter',data.filtro);if(data.proporcao)set('ratio',data.proporcao);if(data.velocidade)set('speed',data.velocidade);
-  updatePreview();$('autoStatus').textContent='🟢 A IA selecionou '+autoCuts.length+' momentos. '+(data.resumo||'Confira os trechos e exporte o MP4.')+'\\n'+autoCuts.map((c,i)=>(i+1)+') '+c.inicio+'s até '+c.fim+'s').join('\\n');
- }catch(err){autoCuts=[];$('autoStatus').textContent='❌ DEU RED! '+err.message}
- finally{btn.disabled=false}
-});
 $('exportBtn').addEventListener('click',async()=>{
  const file=videoFile.files[0];if(!file){$('exportStatus').textContent='Escolha um vídeo primeiro.';return}
  const start=+$('trimStart').value,end=+$('trimEnd').value;
@@ -394,9 +395,9 @@ $('exportBtn').addEventListener('click',async()=>{
  const btn=$('exportBtn');btn.disabled=true;btn.textContent='⏳ Enviando projeto...';$('downloadResult').replaceChildren();$('exportStatus').textContent='Enviando vídeo para o editor...';
  try{
   const data=new FormData();data.append('video',file,file.name);data.append('inicio',start);data.append('fim',end);
-  data.append('filtro',$('filter').value);data.append('brilho',$('brightness').value);data.append('contraste',$('contrast').value);data.append('saturacao',$('saturation').value);data.append('velocidade',$('speed').value);data.append('proporcao',$('ratio').value);data.append('qualidade',$('quality').value);data.append('nome',$('outputName').value);
+  data.append('filtro',$('filter').value);data.append('brilho',$('brightness').value);data.append('contraste',$('contrast').value);data.append('saturacao',$('saturation').value);data.append('velocidade',$('speed').value);data.append('proporcao',$('ratio').value);data.append('enquadramento',$('framing').value);data.append('qualidade',$('quality').value);data.append('nome',$('outputName').value);
   const layers=[...tracks.querySelectorAll('.track')].map(t=>({text:t.querySelector('.txt').value,color:t.querySelector('.color').value,size:t.querySelector('.size').value,start:t.querySelector('.from').value,end:t.querySelector('.to').value,pos:t.querySelector('.pos').value})).filter(x=>x.text.trim());
-  data.append('camadas',JSON.stringify(layers));data.append('cortes',JSON.stringify(autoCuts));const audio=$('audioFile').files[0];if(audio)data.append('audio',audio,audio.name);data.append('volume',$('volume').value);
+  data.append('camadas',JSON.stringify(layers));const audio=$('audioFile').files[0];if(audio)data.append('audio',audio,audio.name);data.append('volume',$('volume').value);
   const response=await fetch('/editor-video/exportar',{method:'POST',body:data});const raw=await response.text();let result;
   try{result=JSON.parse(raw)}catch(_){throw new Error('O servidor retornou uma página de erro em vez de JSON. Tente um vídeo menor.')}
   if(!response.ok)throw new Error(result.erro||'Não foi possível iniciar a exportação.');
@@ -450,28 +451,27 @@ $('exportBtn').addEventListener('click',async()=>{
             inicio = max(0.0, float(request.form.get("inicio", "0")))
             fim = float(request.form.get("fim", "0"))
             duracao = fim - inicio
-            cortes_raw = json.loads(request.form.get("cortes", "[]") or "[]")
-            if not isinstance(cortes_raw, list) or len(cortes_raw) > 7:
-                raise ValueError("A montagem automática aceita até 7 trechos.")
-            cortes_ok = []
-            for corte in cortes_raw:
-                a = max(0.0, float(corte.get("inicio", 0)))
-                b = float(corte.get("fim", 0))
-                if b <= a or b-a < 1 or b-a > 12:
-                    raise ValueError("Um dos trechos escolhidos pela IA é inválido.")
-                cortes_ok.append((a,b))
-            cortes_ok.sort()
-            for idx in range(1, len(cortes_ok)):
-                if cortes_ok[idx][0] < cortes_ok[idx-1][1]:
-                    raise ValueError("Os trechos automáticos não podem se sobrepor.")
-            if cortes_ok:
-                duracao = sum(b-a for a,b in cortes_ok)
-                inicio = 0.0
             if duracao <= 0 or duracao > 1800:
                 raise ValueError("O trecho deve ter duração entre 0 e 30 minutos.")
             qualidade = request.form.get("qualidade", "720")
             if qualidade not in {"480", "720", "1080"}: qualidade = "720"
-            proporcao = request.form.get("proporcao", "original")
+            proporcao = request.form.get("proporcao", "shorts")
+            enquadramento = request.form.get("enquadramento", "fit")
+            dimensoes_base = {"shorts": (9, 16), "reels": (9, 16), "tiktok": (9, 16), "feed4x5": (4, 5), "square": (1, 1), "youtube": (16, 9)}
+            if proporcao not in set(dimensoes_base) | {"original"}:
+                raise ValueError("Formato de publicação inválido.")
+            if enquadramento not in {"fit", "blur", "fill"}:
+                raise ValueError("Modo de enquadramento inválido.")
+            dimensoes = None
+            if proporcao in dimensoes_base:
+                rw, rh = dimensoes_base[proporcao]
+                if rw < rh:
+                    out_w = int(qualidade)
+                    out_h = int(round((out_w * rh / rw) / 2) * 2)
+                else:
+                    out_h = int(qualidade)
+                    out_w = int(round((out_h * rw / rh) / 2) * 2)
+                dimensoes = (out_w, out_h)
             filtros = {"none":"", "cinema":"eq=contrast=1.18:saturation=1.2:brightness=-0.04", "bw":"hue=s=0,eq=contrast=1.12", "vintage":"colorchannelmixer=.9:.1:0:0:.05:.85:.1:0:0:.1:.8,eq=contrast=1.08:saturation=.82", "warm":"colorbalance=rs=.08:gs=.02:bs=-.06", "cool":"colorbalance=rs=-.05:gs=.01:bs=.08", "sepia":"colorchannelmixer=.393:.769:.189:.349:.686:.168:.272:.534:.131"}
             filtro = filtros.get(request.form.get("filtro", "none"), "")
             brilho = max(50,min(160,int(request.form.get("brilho","100"))))/100
@@ -480,10 +480,6 @@ $('exportBtn').addEventListener('click',async()=>{
             vf=[]
             if filtro: vf.append(filtro)
             vf.append(f"eq=brightness={brilho-1:.3f}:contrast={contraste:.3f}:saturation={saturacao:.3f}")
-            if proporcao=="9:16": vf.append("scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2")
-            elif proporcao=="1:1": vf.append("scale=720:720:force_original_aspect_ratio=decrease,pad=720:720:(ow-iw)/2:(oh-ih)/2")
-            elif proporcao=="16:9": vf.append("scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2")
-            else: vf.append(f"scale='min({qualidade},iw)':-2")
             camadas=json.loads(request.form.get("camadas","[]"))
             if not isinstance(camadas,list) or len(camadas)>8: raise ValueError("Use no máximo 8 camadas de texto.")
             for camada in camadas:
@@ -492,7 +488,7 @@ $('exportBtn').addEventListener('click',async()=>{
                 cor=str(camada.get("color","#ffffff"))
                 if not re.fullmatch(r"#[0-9a-fA-F]{6}",cor): cor="#ffffff"
                 tamanho=max(14,min(100,int(camada.get("size",42))))
-                t0=max(0.0,float(camada.get("start",0))); t1=min(duracao,max(t0,float(camada.get("end",duracao))))
+                t0=max(0.0,float(camada.get("start",0))-inicio); t1=min(duracao,max(t0,float(camada.get("end",duracao))-inicio))
                 if t1<=t0: continue
                 pos=camada.get("pos","center"); y="h*0.12" if pos=="top" else "h-th-30" if pos=="bottom" else "(h-th)/2"
                 tp=os.path.join(MEDIA,f".mb_text_{secrets.token_hex(5)}.txt")
@@ -502,19 +498,6 @@ $('exportBtn').addEventListener('click',async()=>{
             nome=secure_filename(request.form.get("nome","mediabox_editado"))[:50] or "mediabox_editado"
             saida_nome=nome+"_"+str(int(time.time()))+".mp4"; saida=os.path.join(MEDIA,saida_nome)
             entrada=os.path.join(MEDIA,".mb_input_"+secrets.token_hex(5)+extensao); temporarios.append(entrada); upload.save(entrada)
-            if cortes_ok:
-                partes=[]
-                lista=os.path.join(MEDIA,".mb_concat_"+secrets.token_hex(5)+".txt"); temporarios.append(lista)
-                for a,b in cortes_ok:
-                    parte=os.path.join(MEDIA,".mb_cut_"+secrets.token_hex(5)+".mp4"); temporarios.append(parte)
-                    subprocess.run([ffmpeg_path(),"-y","-hide_banner","-loglevel","error","-ss",str(a),"-i",entrada,"-t",str(b-a),"-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","ultrafast","-crf","23","-c:a","aac","-avoid_negative_ts","make_zero",parte],check=True,timeout=240,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
-                    partes.append(parte)
-                with open(lista,"w",encoding="utf-8") as fp:
-                    for parte in partes:
-                        fp.write("file '" + parte + "'\n")
-                uniao=os.path.join(MEDIA,".mb_join_"+secrets.token_hex(5)+".mp4"); temporarios.append(uniao)
-                subprocess.run([ffmpeg_path(),"-y","-hide_banner","-loglevel","error","-f","concat","-safe","0","-i",lista,"-c","copy",uniao],check=True,timeout=240,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
-                entrada=uniao; inicio=0.0
             audio=request.files.get("audio")
             comando=[ffmpeg_path(),"-y","-hide_banner","-loglevel","error","-ss",str(inicio),"-i",entrada]
             if audio and audio.filename:
@@ -522,23 +505,68 @@ $('exportBtn').addEventListener('click',async()=>{
                 if audio_ext not in AUDIO_EXT: raise ValueError("Formato de áudio não suportado.")
                 audio_path=os.path.join(MEDIA,".mb_audio_"+secrets.token_hex(5)+audio_ext); temporarios.append(audio_path); audio.save(audio_path)
                 volume=max(0,min(150,int(request.form.get("volume","80"))))/100
-                comando += ["-i",audio_path,"-map","0:v:0","-map","1:a:0","-af",f"volume={volume:.2f}","-shortest"]
-            else: comando += ["-map","0:v:0","-map","0:a?"]
+                comando += ["-i",audio_path,"-map","1:a:0","-af",f"volume={volume:.2f}","-shortest"]
+            else: comando += ["-map","0:a?"]
             velocidade=max(0.5,min(2.0,float(request.form.get("velocidade","1"))))
             vf.append(f"setpts=PTS/{velocidade:.3f}")
-            comando += ["-t",str(duracao),"-vf",",".join(vf),"-c:v","libx264","-preset","ultrafast","-crf","23","-c:a","aac","-movflags","+faststart",saida]
+            cadeia=",".join(vf)
+            if dimensoes:
+                out_w,out_h=dimensoes
+                if enquadramento=="blur":
+                    filtro_video=(f"[0:v]split=2[bgsrc][fgsrc];"
+                        f"[bgsrc]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},boxblur=20:10[bg];"
+                        f"[fgsrc]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:force_divisible_by=2[fg];"
+                        f"[bg][fg]overlay=(W-w)/2:(H-h)/2,{cadeia}[vout]")
+                elif enquadramento=="fill":
+                    filtro_video=f"[0:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},{cadeia}[vout]"
+                else:
+                    filtro_video=f"[0:v]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2:color=black,{cadeia}[vout]"
+            else:
+                filtro_video=f"[0:v]scale='min({qualidade},iw)':-2,{cadeia}[vout]"
+            comando += ["-filter_complex_threads","1","-filter_complex",filtro_video,"-map","[vout]","-t",str(duracao),
+                "-c:v","libx264","-preset","veryfast","-crf","23","-pix_fmt","yuv420p",
+                "-c:a","aac","-b:a","160k","-movflags","+faststart",
+                "-progress","pipe:1","-stats_period","0.5","-nostats",saida]
             job_id=secrets.token_urlsafe(16); job_files=list(temporarios)
-            EXPORT_JOBS[job_id]={"status":"processing","mensagem":"Renderizando vídeo no servidor...","progresso":5}
+            EXPORT_JOBS[job_id]={"status":"processing","mensagem":"Preparando exportação...","progresso":2}
             def worker():
+                processo=None
                 try:
-                    subprocess.run(comando,check=True,timeout=900,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                    EXPORT_JOBS[job_id].update(mensagem="Preparando renderização...",progresso=3)
+                    processo=subprocess.Popen(comando,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1)
+                    erros=[]
+                    duracao_saida=max(0.1,duracao/velocidade)
+                    def ler_progresso():
+                        for linha in processo.stdout:
+                            if linha.startswith("out_time_ms="):
+                                try:
+                                    micros=int(linha.split("=",1)[1].strip())
+                                    percentual=max(3,min(99,int((micros/1000000)/duracao_saida*100)))
+                                    EXPORT_JOBS[job_id].update(mensagem="Renderizando vídeo...",progresso=percentual)
+                                except (ValueError,ZeroDivisionError):
+                                    pass
+                    def ler_erros():
+                        for linha in processo.stderr:
+                            if len(erros)<80: erros.append(linha.rstrip()[-500:])
+                    leitor_progresso=threading.Thread(target=ler_progresso,daemon=True)
+                    leitor_erros=threading.Thread(target=ler_erros,daemon=True)
+                    leitor_progresso.start();leitor_erros.start()
+                    try:
+                        codigo=processo.wait(timeout=900)
+                    except subprocess.TimeoutExpired:
+                        processo.kill();processo.wait()
+                        raise
+                    leitor_progresso.join(timeout=3);leitor_erros.join(timeout=3)
+                    if codigo!=0:
+                        detalhe=" ".join(erros)[-700:]
+                        raise RuntimeError("FFmpeg retornou código "+str(codigo)+((": "+detalhe) if detalhe else "."))
                     if not os.path.isfile(saida) or os.path.getsize(saida)<1024: raise RuntimeError("O arquivo exportado não passou na verificação.")
-                    EXPORT_JOBS[job_id]={"status":"done","mensagem":"Vídeo pronto!","progresso":100,"nome":saida_nome,"url":"/extras/media/"+quote(saida_nome)}
+                    EXPORT_JOBS[job_id]={"status":"done","mensagem":"Vídeo pronto!","progresso":100,"nome":saida_nome,"url":"/editor-video/arquivo/"+quote(saida_nome)}
                 except subprocess.TimeoutExpired:
                     EXPORT_JOBS[job_id]={"status":"error","mensagem":"A exportação passou de 15 minutos. Tente um vídeo menor ou qualidade inferior."}
                 except Exception as exc:
                     LOG.exception("Falha na exportação do MEDIABOX Studio")
-                    EXPORT_JOBS[job_id]={"status":"error","mensagem":"Falha ao renderizar: "+str(exc)[:220]}
+                    EXPORT_JOBS[job_id]={"status":"error","mensagem":"Falha ao renderizar: "+str(exc)[:700]}
                 finally:
                     for path in job_files:
                         try:
@@ -567,88 +595,12 @@ $('exportBtn').addEventListener('click',async()=>{
         if not job: return jsonify({"erro":"Exportação não encontrada. Inicie novamente."}),404
         return jsonify(job)
 
-    @app.post("/editor-video/analisar")
-    def editor_video_analisar():
-        import json, mimetypes
-        chave = os.environ.get("GEMINI_API_KEY", "").strip()
-        if not chave: return jsonify({"erro":"Configure GEMINI_API_KEY nas variáveis do Render."}), 503
-        upload = request.files.get("video")
-        pedido = (request.form.get("comando") or "").strip()[:700]
-        if not upload or not upload.filename or not pedido: return jsonify({"erro":"Envie um vídeo e descreva a edição."}), 400
-        ext = os.path.splitext(upload.filename)[1].lower()
-        if ext not in VIDEO_EXT: return jsonify({"erro":"Formato de vídeo não suportado."}), 400
-        temp = os.path.join(MEDIA, ".mb_ai_" + secrets.token_hex(8) + ext)
-        file_name = None
-        try:
-            upload.save(temp)
-            size = os.path.getsize(temp)
-            if size > 120*1024*1024: return jsonify({"erro":"Vídeo acima de 120 MB. Envie um arquivo menor."}), 413
-            duration = float(request.form.get("duracao", "0") or 0)
-            if duration <= 0 or duration > 1800: return jsonify({"erro":"Não consegui identificar a duração do vídeo (limite de 30 minutos)."}), 400
-            mime = mimetypes.guess_type(upload.filename)[0] or "video/mp4"
-            root = "https://generativelanguage.googleapis.com"
-            start = requests.post(root+"/upload/v1beta/files", headers={"x-goog-api-key":chave,"X-Goog-Upload-Protocol":"resumable","X-Goog-Upload-Command":"start","X-Goog-Upload-Header-Content-Length":str(size),"X-Goog-Upload-Header-Content-Type":mime,"Content-Type":"application/json"}, json={"file":{"display_name":"mediabox-"+secrets.token_hex(4)}}, timeout=30)
-            start.raise_for_status(); upload_url = start.headers.get("x-goog-upload-url")
-            if not upload_url: raise RuntimeError("Gemini não forneceu o endereço de envio do vídeo.")
-            with open(temp,"rb") as stream:
-                sent = requests.post(upload_url, headers={"x-goog-api-key":chave,"X-Goog-Upload-Offset":"0","X-Goog-Upload-Command":"upload, finalize","Content-Length":str(size)}, data=stream, timeout=240)
-            sent.raise_for_status(); info = sent.json().get("file",{}); file_name=info.get("name"); uri=info.get("uri")
-            if not file_name or not uri: raise RuntimeError("Gemini não confirmou o recebimento do vídeo.")
-            for _ in range(60):
-                if info.get("state") == "ACTIVE": break
-                if info.get("state") == "FAILED": raise RuntimeError("Gemini não conseguiu processar este vídeo.")
-                time.sleep(2); check=requests.get(root+"/v1beta/"+file_name,headers={"x-goog-api-key":chave},timeout=20); check.raise_for_status(); info=check.json()
-            if info.get("state") != "ACTIVE": raise RuntimeError("O processamento do vídeo demorou demais. Tente novamente.")
-            prompt = ("Assista ao vídeo e escolha de 3 a 7 melhores momentos REAIS para uma montagem. Pedido: "+pedido+". Duração total: "+str(duration)+" segundos. Retorne intervalos em ordem cronológica, sem sobreposição, dentro da duração, cada um de 1 a 12 segundos. Não invente cenas nem timestamps. Retorne somente JSON válido com as chaves resumo, cortes (lista de objetos com inicio, fim e motivo), filtro, proporcao e velocidade. filtro permitido: none, cinema, bw, vintage, warm, cool ou sepia. proporcao permitida: original, 9:16, 1:1 ou 16:9. velocidade permitida: 0.5, 1, 1.25 ou 1.5.")
-            answer=requests.post(root+"/v1beta/models/gemini-3.1-pro-preview:generateContent",headers={"x-goog-api-key":chave},json={"contents":[{"parts":[{"file_data":{"mime_type":mime,"file_uri":uri}},{"text":prompt}]}],"generationConfig":{"responseMimeType":"application/json","temperature":0.2}},timeout=240)
-            answer.raise_for_status(); raw=answer.json()["candidates"][0]["content"]["parts"][0]["text"]; result=json.loads(raw)
-            cuts=[]
-            for item in result.get("cortes",[])[:7]:
-                try: a=max(0.0,float(item["inicio"])); b=min(duration,float(item["fim"]))
-                except (ValueError,TypeError,KeyError): continue
-                if b-a>=1: cuts.append({"inicio":round(a,2),"fim":round(b,2),"motivo":str(item.get("motivo",""))[:100]})
-            cuts.sort(key=lambda x:x["inicio"]); clean=[]
-            for cut in cuts:
-                if not clean or cut["inicio"]>=clean[-1]["fim"]: clean.append(cut)
-            if not clean: raise ValueError("A IA não encontrou trechos válidos. Tente outro vídeo ou pedido.")
-            return jsonify({"ok":True,"resumo":str(result.get("resumo","Montagem analisada."))[:250],"cortes":clean,"filtro":result.get("filtro") if result.get("filtro") in {"none","cinema","bw","vintage","warm","cool","sepia"} else "none","proporcao":result.get("proporcao") if result.get("proporcao") in {"original","9:16","1:1","16:9"} else "original","velocidade":str(result.get("velocidade","1")) if str(result.get("velocidade","1")) in {"0.5","1","1.25","1.5"} else "1"})
-        except requests.HTTPError as exc:
-            detail=""
-            try: detail=exc.response.json().get("error",{}).get("message","")
-            except Exception: pass
-            return jsonify({"erro":"Erro na API Gemini: "+(detail[:200] or str(exc)[:120])}), 502
-        except Exception as exc:
-            logger("Falha na análise automática: "+str(exc))
-            return jsonify({"erro":"Não foi possível analisar o vídeo: "+str(exc)[:200]}), 500
-        finally:
-            if file_name:
-                try: requests.delete("https://generativelanguage.googleapis.com/v1beta/"+file_name,headers={"x-goog-api-key":chave},timeout=10)
-                except Exception: pass
-            try:
-                if os.path.exists(temp): os.remove(temp)
-            except OSError: pass
-    @app.route("/mediabox-ia", methods=["GET", "POST"])
-    def mediabox_ia():
-        resposta = ""
-        erro = ""
-        if request.method == "POST":
-            pergunta = (request.form.get("pergunta") or "").strip()[:4000]
-            chave = os.environ.get("GEMINI_API_KEY", "").strip()
-            if not pergunta:
-                erro = "Escreva uma pergunta."
-            elif not chave:
-                erro = "A IA ainda não está conectada. Configure GEMINI_API_KEY nas variáveis do Render para ativar as respostas."
-            else:
-                try:
-                    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-preview:generateContent"
-                    r = requests.post(url, headers={"x-goog-api-key": chave}, json={"contents":[{"parts":[{"text":pergunta}]}]}, timeout=60)
-                    r.raise_for_status()
-                    dados = r.json()
-                    resposta = dados["candidates"][0]["content"]["parts"][0]["text"]
-                except Exception as exc:
-                    erro = "A IA não respondeu nesta tentativa: " + str(exc)[:250]
-        body = """<h1>🤖 MEDIABOX IA</h1><p>Assistente para dúvidas, ideias de vídeos, títulos, roteiros e organização de conteúdo.</p><section class="card"><form method="post"><textarea name="pergunta" rows="5" maxlength="4000" placeholder="Digite sua pergunta..." required>{{pergunta}}</textarea><button>Enviar pergunta</button></form>{% if erro %}<p class="result">{{erro}}</p>{% endif %}{% if resposta %}<h2>Resposta</h2><div class="item result">{{resposta}}</div>{% endif %}</section>"""
-        return render_template_string(page("MEDIABOX IA", body), pergunta=request.form.get("pergunta", ""), resposta=resposta, erro=erro)
+    @app.get("/editor-video/arquivo/<path:name>")
+    def editor_video_arquivo(name):
+        safe=safe_media_name(name)
+        if not safe:
+            return jsonify({"erro":"Arquivo exportado não encontrado."}),404
+        return send_from_directory(MEDIA,safe,as_attachment=True,download_name=safe,conditional=True)
 
     @app.route("/clima", methods=["GET", "POST"])
     def clima():
@@ -1250,3 +1202,4 @@ updateLabels();
         if not job:
             return jsonify({"status": "error", "mensagem": "Exportação não encontrada. Envie o áudio novamente."}), 404
         return jsonify(job)
+

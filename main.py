@@ -18,6 +18,51 @@ instalar("requests", "requests")
 
 import requests
 import yt_dlp
+
+# Diagnóstico privado do IP público de saída do servidor (não é o IP do celular).
+_IP_SAIDA_CACHE = {"valor": None, "verificado_em": 0.0}
+_IP_SAIDA_LOCK = threading.Lock()
+
+def diagnosticar_ip_saida(forcar=False):
+    """Consulta o IP público de saída do processo e mantém o resultado apenas nos logs."""
+    agora = time.time()
+    with _IP_SAIDA_LOCK:
+        if (
+            not forcar
+            and _IP_SAIDA_CACHE["valor"]
+            and agora - _IP_SAIDA_CACHE["verificado_em"] < 900
+        ):
+            return _IP_SAIDA_CACHE["valor"]
+
+        endpoints = (
+            "https://api.ipify.org",
+            "https://ifconfig.me/ip",
+        )
+        for endpoint in endpoints:
+            try:
+                resposta = requests.get(
+                    endpoint,
+                    headers={"Accept": "text/plain", "User-Agent": "MEDIABOX-egress-diagnostic/1.0"},
+                    timeout=5,
+                )
+                resposta.raise_for_status()
+                candidato = resposta.text.strip()
+                endereco = ipaddress.ip_address(candidato)
+                if endereco.is_global:
+                    _IP_SAIDA_CACHE.update(valor=str(endereco), verificado_em=agora)
+                    log.info(
+                        "Diagnóstico de rede: IP público de saída observado pelo MEDIABOX: %s",
+                        endereco,
+                    )
+                    return str(endereco)
+            except (requests.RequestException, ValueError) as erro:
+                log.warning("Diagnóstico de IP de saída indisponível em %s: %s", endpoint, erro)
+
+        log.warning(
+            "Diagnóstico de IP de saída inconclusivo; não foi possível consultar um serviço externo."
+        )
+        _IP_SAIDA_CACHE.update(valor=None, verificado_em=agora)
+        return None
 import imageio_ffmpeg
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask import Flask, request, jsonify, render_template_string, session, redirect, url_for, send_from_directory, Response, stream_with_context
@@ -149,7 +194,9 @@ fila_current_id = None
 MAX_FILA_BATCH = 20
 MAX_FILA_TOTAL = 50
 FORMATOS = {
-    "mp4": "best[ext=mp4]/best",
+    # Prioriza MP4 + M4A separados e permite fallback para outros codecs.
+    # O yt-dlp fará a mesclagem em MP4 usando o FFmpeg configurado abaixo.
+    "mp4": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best",
     "melhor": "bestvideo+bestaudio/best",
     "menor": "worst[ext=mp4]/worst"
 }
@@ -203,7 +250,9 @@ def hook(d):
             status="Baixando vídeo..."
         )
     elif d.get("status") == "finished":
-        atualizar(progresso=65, status="Download recebido. Preparando a marca d'água...")
+        # Este callback é compartilhado por downloads com e sem marca d'água.
+        # Não anunciar aplicação de marca quando a opção está desativada.
+        atualizar(progresso=65, status="Download recebido. Preparando o arquivo final...")
 
 def nome_seguro(nome):
     nome = re.sub(r'[\\/*?:"<>|]', "_", unquote(nome or "video"))
@@ -646,7 +695,195 @@ class YouTubeLogCapture:
         self.logger_base.error(str(mensagem))
 
 
-def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, posicao_marca="inferior_direito", marca_x=88, marca_y=88, marca_tipo="dias_edits"):
+# Controle global por processo: serializa downloads e respeita bloqueios temporários.
+_YOUTUBE_LOCK = threading.Lock()
+_YOUTUBE_COOLDOWN_ATE = 0.0
+_YOUTUBE_FALHAS_429 = 0
+_YOUTUBE_COOLDOWN_LOCK = threading.Lock()
+
+def extrair_youtube_com_controle(ydl, url, logger_capture):
+    global _YOUTUBE_COOLDOWN_ATE, _YOUTUBE_FALHAS_429
+    if not _YOUTUBE_LOCK.acquire(blocking=False):
+        raise RuntimeError("MEDIABOX_YOUTUBE_BUSY: já existe um download do YouTube em andamento. Aguarde.")
+    try:
+        with _YOUTUBE_COOLDOWN_LOCK:
+            restante = max(0, int(_YOUTUBE_COOLDOWN_ATE - time.monotonic()))
+        if restante:
+            raise RuntimeError(
+                "MEDIABOX_YOUTUBE_COOLDOWN: o YouTube limitou temporariamente o servidor. "
+                f"Aguarde aproximadamente {restante} segundos antes de tentar novamente."
+            )
+        try:
+            resultado = ydl.extract_info(url, download=True)
+        except Exception as erro:
+            texto = str(erro).lower()
+            bloqueio_429 = logger_capture.rate_limited or "429" in texto or "too many requests" in texto
+            verificacao = any(t in texto for t in (
+                "sign in to confirm", "not a bot", "confirm you're not a bot"
+            ))
+            if bloqueio_429:
+                with _YOUTUBE_COOLDOWN_LOCK:
+                    _YOUTUBE_FALHAS_429 = min(_YOUTUBE_FALHAS_429 + 1, 4)
+                    espera = min(90 * (2 ** (_YOUTUBE_FALHAS_429 - 1)), 900)
+                    _YOUTUBE_COOLDOWN_ATE = time.monotonic() + espera
+                log.warning("YouTube HTTP 429: pausa global de %s segundos aplicada.", espera)
+            elif verificacao:
+                with _YOUTUBE_COOLDOWN_LOCK:
+                    _YOUTUBE_COOLDOWN_ATE = time.monotonic() + 300
+                log.warning("YouTube exigiu verificação de acesso; novas tentativas pausadas por 300 segundos.")
+            raise
+        else:
+            with _YOUTUBE_COOLDOWN_LOCK:
+                _YOUTUBE_FALHAS_429 = 0
+                _YOUTUBE_COOLDOWN_ATE = 0.0
+            return resultado
+    finally:
+        _YOUTUBE_LOCK.release()
+
+
+def formatar_video_social(caminho_original, proporcao="original", enquadramento="fit"):
+    """Gera uma cópia MP4 no formato social escolhido, sem depender do editor."""
+    presets = {
+        "shorts": (1080, 1920),
+        "reels": (1080, 1920),
+        "tiktok": (1080, 1920),
+        "feed4x5": (1080, 1350),
+        "quadrado": (1080, 1080),
+        "youtube": (1920, 1080),
+    }
+    if proporcao == "original":
+        return caminho_original
+    if proporcao not in presets:
+        raise ValueError("Formato de publicação inválido.")
+    if enquadramento not in {"fit", "blur", "fill"}:
+        raise ValueError("Tipo de enquadramento inválido.")
+    if not os.path.isfile(caminho_original) or os.path.getsize(caminho_original) == 0:
+        raise RuntimeError("O vídeo original não está disponível para conversão.")
+
+    # A etapa de conversão precisa ter progresso próprio: o download do Kwai
+    # chega a 99%, mas a conversão FFmpeg ainda precisa terminar antes de liberar o arquivo.
+    atualizar(progresso=65, status="Download recebido. Preparando o formato de publicação...")
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    duracao = 0.0
+    try:
+        metadados = subprocess.run(
+            [ffmpeg, "-hide_banner", "-i", caminho_original],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, timeout=20, check=False
+        )
+        saida_meta = (metadados.stderr or "") + "\n" + (metadados.stdout or "")
+        match_duracao = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", saida_meta)
+        if match_duracao:
+            hh, mm, ss = match_duracao.groups()
+            duracao = int(hh) * 3600 + int(mm) * 60 + float(ss)
+    except (subprocess.TimeoutExpired, OSError, ValueError, TypeError):
+        log.warning("Não foi possível ler a duração antes da conversão social.")
+
+    largura, altura = presets[proporcao]
+    # Sempre produzir e mapear explicitamente o stream de vídeo.
+    # Com -vf + "-map 0:a?", o FFmpeg deixa de fazer o mapeamento
+    # automático e acabava gerando MP4 somente com áudio (tela preta).
+    if enquadramento == "fit":
+        filtro = (
+            f"[0:v:0]scale={largura}:{altura}:force_original_aspect_ratio=decrease,"
+            f"pad={largura}:{altura}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[outv]"
+        )
+    elif enquadramento == "fill":
+        filtro = (
+            f"[0:v:0]scale={largura}:{altura}:force_original_aspect_ratio=increase,"
+            f"crop={largura}:{altura},setsar=1[outv]"
+        )
+    else:
+        filtro = (
+            f"[0:v:0]split=2[bg][fg];"
+            f"[bg]scale={largura}:{altura}:force_original_aspect_ratio=increase,"
+            f"crop={largura}:{altura},boxblur=24:8[background];"
+            f"[fg]scale={largura}:{altura}:force_original_aspect_ratio=decrease[foreground];"
+            f"[background][foreground]overlay=(W-w)/2:(H-h)/2,setsar=1[outv]"
+        )
+    mapa_video = ["-filter_complex", filtro, "-map", "[outv]"]
+
+    raiz = os.path.splitext(caminho_original)[0]
+    destino = raiz + "_MEDIABOX_" + proporcao + "_" + secrets.token_hex(4) + ".mp4"
+    temporario = destino + ".tmp.mp4"
+    comando = [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        "-i", caminho_original,
+    ] + mapa_video + [
+        "-map", "0:a?", "-map_metadata", "0",
+        "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-crf", "23",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+        "-movflags", "+faststart", "-shortest",
+        "-stats_period", "0.5", "-progress", "pipe:1", temporario
+    ]
+    processo = None
+    leitor = None
+    erro_ffmpeg = destino + ".ffmpeg.log"
+    try:
+        with open(erro_ffmpeg, "w", encoding="utf-8") as log_ffmpeg:
+            processo = subprocess.Popen(
+                comando, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=log_ffmpeg, text=True, encoding="utf-8",
+                errors="replace", bufsize=1
+            )
+            def acompanhar_conversao():
+                if processo.stdout is None:
+                    return
+                for linha in processo.stdout:
+                    linha = linha.strip()
+                    if not linha.startswith("out_time="):
+                        continue
+                    tempo = linha.split("=", 1)[1]
+                    try:
+                        h, m, sec = tempo.split(":")
+                        segundos = int(h) * 3600 + int(m) * 60 + float(sec)
+                        pct = 65 + int(min(1.0, segundos / duracao) * 34) if duracao > 0 else 70
+                        pct = min(99, max(65, pct))
+                        atualizar(progresso=pct, status=f"Convertendo para {proporcao.upper()} · {pct}%")
+                    except (ValueError, TypeError):
+                        continue
+            leitor = threading.Thread(target=acompanhar_conversao, daemon=True)
+            leitor.start()
+            try:
+                codigo = processo.wait(timeout=900)
+            except subprocess.TimeoutExpired:
+                processo.kill()
+                processo.wait()
+                raise RuntimeError("A conversão do formato social excedeu 15 minutos. O vídeo original foi preservado; tente novamente com um vídeo menor.")
+            leitor.join(timeout=5)
+        if codigo != 0 or not os.path.isfile(temporario) or os.path.getsize(temporario) < 1024:
+            try:
+                with open(erro_ffmpeg, "r", encoding="utf-8", errors="replace") as arquivo_log:
+                    arquivo_log.seek(max(0, os.path.getsize(erro_ffmpeg) - 2400))
+                    detalhe = arquivo_log.read()[-1200:]
+            except OSError:
+                detalhe = "FFmpeg não gerou um arquivo válido."
+            raise RuntimeError("Falha ao preparar o formato escolhido: " + (detalhe.strip() or "FFmpeg retornou erro."))
+        os.replace(temporario, destino)
+        atualizar(progresso=99, status="Conversão concluída. Finalizando arquivo para download...")
+        log.info("Formato social gerado: %s (%sx%s, %s)", destino, largura, altura, enquadramento)
+        return destino
+    except Exception:
+        try:
+            if os.path.exists(temporario):
+                os.remove(temporario)
+        except OSError:
+            pass
+        raise
+    finally:
+        if processo is not None and processo.poll() is None:
+            processo.kill()
+            processo.wait()
+        if leitor is not None and leitor.is_alive():
+            leitor.join(timeout=2)
+        try:
+            if os.path.exists(erro_ffmpeg):
+                os.remove(erro_ffmpeg)
+        except OSError:
+            pass
+
+
+def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, posicao_marca="inferior_direito", marca_x=88, marca_y=88, marca_tipo="dias_edits", proporcao="original", enquadramento="fit"):
     logger_youtube = None
     try:
         url = validar_url(url)
@@ -654,8 +891,10 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
         atualizar(plataforma=real, status=f"Preparando {real}...", progresso=0, arquivo="", erro="")
         if real == "kwai":
             caminho = baixar_kwai(url)
+            atualizar(progresso=65, status="Download do Kwai concluído. Preparando formato de publicação...")
             if marca_dagua:
                 caminho = aplicar_marca_dagua(caminho, posicao=posicao_marca, pos_x=marca_x, pos_y=marca_y, marca_tipo=marca_tipo)
+            caminho = formatar_video_social(caminho, proporcao, enquadramento)
             detalhe_marca = ("com marca d'água Dias Edits." if marca_tipo == "dias_edits" else "com marca d'água MEDIABOX.") if marca_dagua else "sem marca d'água."
             atualizar(
                 ativo=False,
@@ -666,9 +905,12 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
             registrar_evento(usuario, "download", os.path.basename(caminho), real, "sucesso")
             mediabox_achievements_preview_record(usuario, "download")
             return
+        ffmpeg_bin = imageio_ffmpeg.get_ffmpeg_exe()
         opcoes = {
             "format": FORMATOS[formato],
             "outtmpl": os.path.join(PASTA, "%(title).100s_%(id)s.%(ext)s"),
+            "ffmpeg_location": ffmpeg_bin,
+            "merge_output_format": "mp4",
             "noplaylist": True, "retries": 5, "fragment_retries": 5,
             "socket_timeout": 30, "continuedl": True, "overwrites": False,
             "progress_hooks": [hook], "quiet": True, "logger": log
@@ -683,36 +925,86 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
             opcoes["format"] = "best[ext=mp4]"
 
 
-        # YouTube: mantém os clientes padrão da versão instalada do yt-dlp.
-        # Não força perfis antigos nem tenta contornar verificações de acesso.
+        # YouTube: usa o mesmo cliente que o usuário validou no Pydroid.
+        # A seleção do cliente não substitui autenticação nem remove verificações
+        # de acesso que o YouTube eventualmente exigir.
         if real == "youtube":
+            # Registra somente nos logs internos o IP de saída do Railway.
+            # Esse endereço não é o IP privado/público do aparelho do usuário.
+            diagnosticar_ip_saida()
+            # Deixa o yt-dlp escolher os clientes oficiais disponíveis.
+            # Não fixa android_vr: esse cliente pode exigir GVS PO Token e
+            # restringir formatos que funcionam em outros clientes.
             logger_youtube = YouTubeLogCapture(log)
             opcoes["logger"] = logger_youtube
             opcoes["socket_timeout"] = 30
-            opcoes["retries"] = 5
-            opcoes["fragment_retries"] = 5
-            if formato == "mp4":
-                opcoes["format"] = "best"
+            # Uma tentativa por solicitação: evita rajadas internas durante bloqueios.
+            opcoes["retries"] = 1
+            opcoes["fragment_retries"] = 1
+
+            # Diagnóstico explícito do runtime exigido pelo extrator atual do YouTube.
+            # O yt-dlp usa Deno para executar os componentes EJS oficiais.
+            deno_bin = shutil.which("deno")
+            if deno_bin:
+                try:
+                    deno_version = subprocess.run(
+                        [deno_bin, "--version"],
+                        capture_output=True, text=True, timeout=5, check=True
+                    ).stdout.splitlines()[0]
+                    log.info("Runtime JavaScript do YouTube disponível: %s (%s)", deno_version, deno_bin)
+                except Exception as erro_deno:
+                    log.warning("Deno foi localizado, mas não pôde ser validado: %s", erro_deno)
+            else:
+                log.warning("Runtime JavaScript Deno não encontrado; suporte do YouTube pode ficar limitado.")
+
+
 
         atualizar(status=f"Conectando ao {real}...")
         with yt_dlp.YoutubeDL(opcoes) as ydl:
-            info = ydl.extract_info(url, download=True)
+            if real == "youtube":
+                info = extrair_youtube_com_controle(ydl, url, logger_youtube)
+            else:
+                info = ydl.extract_info(url, download=True)
             if info and info.get("entries"):
                 info = next((item for item in info["entries"] if item), None)
             if not isinstance(info, dict):
                 raise RuntimeError("A plataforma não retornou metadados de um vídeo para download.")
+            # Após o FFmpegPostProcessor, info["filepath"] aponta para o
+            # arquivo final mesclado. Priorize-o: requested_downloads pode
+            # conter apenas os arquivos temporários de vídeo/áudio separados.
             candidatos = [info.get("filepath"), info.get("_filename")]
-            for item in info.get("requested_downloads") or []:
-                candidatos.insert(0, item.get("filepath"))
             candidatos.append(ydl.prepare_filename(info))
+            for item in info.get("requested_downloads") or []:
+                candidatos.append(item.get("filepath"))
         caminho_original = next(
             (p for p in candidatos if p and os.path.isfile(p)),
             None
         )
         if not caminho_original:
             raise RuntimeError("O download terminou, mas o arquivo de vídeo não foi localizado.")
+
+        # Confirma que o arquivo final contém vídeo e áudio. Isso evita marcar
+        # como concluído um download que deixou apenas uma das faixas.
+        if real == "youtube":
+            try:
+                inspecao = subprocess.run(
+                    [ffmpeg_bin, "-hide_banner", "-i", caminho_original],
+                    capture_output=True, text=True, timeout=20, check=False
+                )
+                metadados_midia = (inspecao.stderr or "") + "\n" + (inspecao.stdout or "")
+                tem_video = re.search(r"\bVideo:", metadados_midia, re.IGNORECASE)
+                tem_audio = re.search(r"\bAudio:", metadados_midia, re.IGNORECASE)
+                if not tem_video or not tem_audio:
+                    raise RuntimeError(
+                        "O YouTube não forneceu um arquivo final com vídeo e áudio mesclados. "
+                        "O download não será marcado como concluído."
+                    )
+            except subprocess.TimeoutExpired as erro_ffmpeg:
+                raise RuntimeError("A verificação do arquivo final excedeu 20 segundos.") from erro_ffmpeg
+
         duracao_video = info.get("duration") if isinstance(info, dict) else None
         caminho = aplicar_marca_dagua(caminho_original, duracao=duracao_video, posicao=posicao_marca, pos_x=marca_x, pos_y=marca_y, marca_tipo=marca_tipo) if marca_dagua else caminho_original
+        caminho = formatar_video_social(caminho, proporcao, enquadramento)
         detalhe_marca = ("com marca d'água Dias Edits." if marca_tipo == "dias_edits" else "com marca d'água MEDIABOX.") if marca_dagua else "sem marca d'água."
 
         # Se o arquivo final for MP4 de verdade, garante a extensão automaticamente.
@@ -762,13 +1054,18 @@ def baixar(url, formato, plataforma, usuario="desconhecido", marca_dagua=False, 
                 "não conseguiu extrair este vídeo. Isso pode depender do vídeo ou do acesso "
                 "temporário do servidor. O diagnóstico técnico foi preservado abaixo."
             )
+        elif eh_youtube and "mediabox_youtube_busy" in texto:
+            status = "Download do YouTube já em andamento."
+            mensagem = "Já existe uma solicitação do YouTube em processamento neste servidor. Aguarde a conclusão antes de iniciar outra."
+        elif eh_youtube and "mediabox_youtube_cooldown" in texto:
+            status = "Pausa de proteção do YouTube."
+            mensagem = mensagem.split("MEDIABOX_YOUTUBE_COOLDOWN:", 1)[-1].strip()
         elif eh_youtube and logger_youtube and logger_youtube.rate_limited:
             status = "Limite temporário do YouTube (HTTP 429)."
             mensagem = (
-                "O YouTube limitou temporariamente as solicitações recebidas pelo "
-                "servidor global do MEDIABOX (HTTP 429). O aplicativo agora espaça "
-                "mais as requisições, mas o limite precisa ser liberado pela própria "
-                "plataforma. Aguarde e tente novamente mais tarde."
+                "O YouTube limitou temporariamente as solicitações do servidor MEDIABOX. "
+                "O sistema aplicou uma pausa progressiva e reduziu tentativas repetidas. "
+                "A liberação depende do próprio YouTube."
             )
         elif eh_youtube and (
             "not available in your country" in texto
@@ -1701,7 +1998,7 @@ button{min-height:48px;border-radius:13px;touch-action:manipulation}button:activ
     </section>
   </section>
 </div>
-<div class="topline"><div class="brand"><img class="brand-mark" src="/brand/bluevision-mark.svg" alt="MEDIABOX"><div><div class="brand-name">MEDIABOX</div><div class="brand-sub">VIDEO STUDIO</div></div></div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><a class="pill" href="/admin" style="text-decoration:none">🔐 ADMIN CONTROL</a></div></div>
+<div class="topline"><div class="brand"><img class="brand-mark" src="/brand/bluevision-mark.svg" alt="MEDIABOX"><div><div class="brand-name">MEDIABOX</div><div class="brand-sub">VIDEO STUDIO</div></div></div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><a class="pill" href="/terminal" style="text-decoration:none">⌘ TERMINAL PRO</a><a class="pill" href="/admin" style="text-decoration:none">🔐 ADMIN CONTROL</a></div></div>
 
 
 <div id="mb-settings" hidden>
@@ -1776,7 +2073,11 @@ button{min-height:48px;border-radius:13px;touch-action:manipulation}button:activ
 <section class="card"><div class="section-head"><div class="section-icon">↓</div><div><h2>Baixar vídeo</h2><p>Cole o link e escolha como deseja salvar.</p></div></div><form id="form">
 <div class="field"><label for="url">LINK DO VÍDEO</label><input id="url" type="url" required placeholder="Cole aqui o link do YouTube, Instagram, Kwai ou TikTok"><button type="button" class="secondary" id="load-video-preview" style="margin-top:9px">▶ Carregar prévia real do link</button><p class="small" id="link-preview-status" role="status">Cole o link e carregue a prévia antes de posicionar a marca.</p></div>
 <div class="grid"><div class="field"><label for="plat">PLATAFORMA</label><select id="plat"><option value="auto">Detectar automaticamente</option><option value="youtube">YouTube</option><option value="instagram">Instagram</option><option value="kwai">Kwai</option><option value="tiktok">TikTok</option><option value="outros">Outros compatíveis</option></select></div>
-<div class="field"><label for="fmt">FORMATO DO ARQUIVO</label><select id="fmt"><option value="mp4">MP4 / padrão</option><option value="melhor">Melhor qualidade</option><option value="menor">Arquivo menor</option></select></div></div>
+<div class="field"><label for="fmt">QUALIDADE DO DOWNLOAD</label><select id="fmt"><option value="mp4">MP4 / padrão</option><option value="melhor">Melhor qualidade disponível</option><option value="menor">Arquivo menor</option></select></div></div>
+<div class="field"><label for="social-ratio">FORMATO DE PUBLICAÇÃO · SEM ABRIR O EDITOR</label><select id="social-ratio">
+<option value="original">Original · manter dimensões</option><option value="shorts">YouTube Shorts · 9:16 · 1080 × 1920</option><option value="reels">Instagram Reels · 9:16 · 1080 × 1920</option><option value="tiktok">TikTok · 9:16 · 1080 × 1920</option><option value="feed4x5">Instagram Feed · 4:5 · 1080 × 1350</option><option value="quadrado">Quadrado · 1:1 · 1080 × 1080</option><option value="youtube">YouTube · 16:9 · 1920 × 1080</option>
+</select><p class="small">A conversão acontece automaticamente depois de baixar o vídeo.</p></div>
+<div class="field"><label for="social-framing">COMO ENQUADRAR</label><select id="social-framing"><option value="fit">Manter o vídeo inteiro · sem cortes</option><option value="blur" selected>Fundo desfocado · preservar o vídeo inteiro</option><option value="fill">Preencher a tela · pode cortar as bordas</option></select></div>
 <div class="grid"><div class="field"><label for="watermark">MARCA D'ÁGUA</label><select id="watermark"><option value="nao" selected>Não — sem marca</option><option value="dias_edits">Sim — Dias Edits (original)</option><option value="mediabox">Sim — Powered by MEDIABOX</option></select></div>
 <div class="field"><label for="watermark-position">POSIÇÃO DA MARCA</label><select id="watermark-position"><option value="superior_esquerdo">Superior esquerdo</option><option value="superior_direito">Superior direito</option><option value="inferior_esquerdo">Inferior esquerdo</option><option value="inferior_direito" selected>Inferior direito</option></select></div></div>
 <div class="field"><button type="button" class="secondary" id="preview-watermark">👁 Visualizar e posicionar marca d'água</button><p class="small">Arraste a marca na prévia. A posição será aplicada ao vídeo final.</p><input type="hidden" id="watermark-x" value="88"><input type="hidden" id="watermark-y" value="88"></div>
@@ -1875,59 +2176,8 @@ style="display:block;text-align:center;text-decoration:none;padding:14px;border-
 
 const $=x=>document.getElementById(x);let timer=null;
 
-// Downloads no próprio app: busca o arquivo sem navegar para /arquivo/ no WebView.
-document.addEventListener("click",async evento=>{
- const link=evento.target instanceof Element?evento.target.closest("#download-link,.queue-link"):null;
- if(!link)return;
- evento.preventDefault();
- if(link.dataset.mbDownloadBusy==="1")return;
- const href=link.getAttribute("href");
- if(!href||href==="#")return;
- const textoOriginal=link.textContent;
- link.dataset.mbDownloadBusy="1";
- link.setAttribute("aria-busy","true");
- link.textContent="Preparando arquivo...";
- try{
-  const resposta=await fetch(href,{method:"GET",credentials:"same-origin",cache:"no-store"});
-  if(!resposta.ok){
-   let detalhe="";
-   try{const dados=await resposta.json();detalhe=dados.erro||dados.detail||""}catch(_){}
-   throw new Error(detalhe||"O servidor respondeu HTTP "+resposta.status+".");
-  }
-  const arquivo=await resposta.blob();
-  if(!arquivo.size)throw new Error("O servidor retornou um arquivo vazio.");
-  const disposicao=resposta.headers.get("Content-Disposition")||"";
-  let nome="";
-  const utf8=disposicao.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
-  if(utf8){try{nome=decodeURIComponent(utf8[1].trim().replace(/^"|"$/g,""))}catch(_){}}
-  if(!nome){
-   const simples=disposicao.match(/filename\s*=\s*"?([^";]+)"?/i);
-   if(simples)nome=simples[1].trim();
-  }
-  if(!nome){
-   const caminho=new URL(href,window.location.href).pathname;
-   nome=decodeURIComponent(caminho.substring(caminho.lastIndexOf("/")+1)||"video.mp4");
-  }
-  const objetoUrl=URL.createObjectURL(arquivo);
-  const salvar=document.createElement("a");
-  salvar.href=objetoUrl;
-  salvar.download=nome;
-  salvar.style.display="none";
-  document.body.appendChild(salvar);
-  salvar.click();
-  salvar.remove();
-  window.setTimeout(()=>URL.revokeObjectURL(objetoUrl),60000);
-  if($("status"))$("status").textContent="Arquivo preparado para salvar no dispositivo.";
-  if($("queue-feedback")&&link.classList.contains("queue-link"))$("queue-feedback").textContent="Arquivo preparado para salvar no dispositivo.";
- }catch(erro){
-  if($("err")&&link.id==="download-link")$("err").textContent=erro.message||"Falha ao preparar o download.";
-  if(typeof mostrarErroCentral==="function")mostrarErroCentral(erro.message||"Falha ao preparar o download.",{codigo:"DOWNLOAD-INAPP-001",origem:"Download dentro do MEDIABOX"});
- }finally{
-  delete link.dataset.mbDownloadBusy;
-  link.removeAttribute("aria-busy");
-  if(link.isConnected)link.textContent=textoOriginal;
- }
-});
+// Downloads usam a URL HTTPS assinada diretamente. O WebView nativo encaminha
+// esse endereço ao DownloadManager; URLs blob: não são aceitas pelo Android.
 (function iniciarMEDIABOXApp(){
  const main=document.querySelector("main");
  const top=main&&main.querySelector(".topline");
@@ -1971,7 +2221,7 @@ document.addEventListener("click",async evento=>{
  }
  const dashboard=document.createElement("section");
  dashboard.className="bv-dashboard bv-home-dashboard";
- dashboard.innerHTML='<div class="bv-home-topline"><span>MEDIABOX · VIDEO STUDIO</span><span class="bv-home-live"><i></i> CENTRAL DE VÍDEOS</span></div><div class="bv-home-art" aria-hidden="true"><span class="bv-home-art-ring"></span><span class="bv-home-play">▶</span><span class="bv-home-art-label">BV</span></div><div class="bv-home-copy"><div class="bv-home-kicker">SEU ESPAÇO DIGITAL</div><h2>Seu conteúdo.<br><span>Em movimento.</span></h2><p>Baixe vídeos, organize sua fila e encontre conteúdos em uma experiência feita para o celular.</p></div><button class="bv-home-main-action" type="button" data-bv-go="baixar"><span class="bv-home-main-icon">↓</span><span><strong>Começar download</strong><small>YouTube, Instagram, TikTok e mais</small></span><b>→</b></button><div class="bv-home-section-label">ACESSO RÁPIDO</div><div class="bv-home-shortcuts"><button class="bv-home-shortcut" type="button" data-bv-go="fila"><span class="bv-home-shortcut-icon">☷</span><span><strong>Minha fila</strong><small>Acompanhe seus vídeos</small></span><b>›</b></button><button class="bv-home-shortcut" type="button" data-bv-go="buscar"><span class="bv-home-shortcut-icon">⌕</span><span><strong>Pesquisar</strong><small>Vídeos e canais</small></span><b>›</b></button><button class="bv-home-shortcut" type="button" data-bv-go="ferramentas"><span class="bv-home-shortcut-icon">✦</span><span><strong>Ferramentas</strong><small>Mais recursos do MEDIABOX</small></span><b>›</b></button></div><div class="bv-home-footnote"><span>MEDIABOX</span><span>VIDEO HUB</span></div>';
+ dashboard.innerHTML='<div class="bv-home-topline"><span>MEDIABOX · VIDEO STUDIO</span><span class="bv-home-live"><i></i> CENTRAL DE VÍDEOS</span></div><div class="bv-home-art" aria-hidden="true"><span class="bv-home-art-ring"></span><span class="bv-home-play">▶</span><span class="bv-home-art-label">BV</span></div><div class="bv-home-copy"><div class="bv-home-kicker">SEU ESPAÇO DIGITAL</div><h2>Seu conteúdo.<br><span>Em movimento.</span></h2><p>Baixe vídeos, organize sua fila e encontre conteúdos em uma experiência feita para o celular.</p></div><button class="bv-home-main-action" type="button" data-bv-go="baixar"><span class="bv-home-main-icon">↓</span><span><strong>Começar download</strong><small>YouTube, Instagram, TikTok e mais</small></span><b>→</b></button><a href="/terminal" aria-label="Abrir Terminal PRO" style="display:flex;align-items:center;gap:12px;width:100%;min-height:66px;margin-top:10px;padding:10px 13px;border:1px solid #8069b8;border-radius:17px;background:linear-gradient(110deg,#211b3d,#132b40);color:#f0ebff;text-decoration:none;box-shadow:0 10px 28px #0003"><span style="width:43px;height:43px;flex:0 0 43px;display:grid;place-items:center;border:1px solid #a99aff66;border-radius:14px;background:#8d7bd52b;color:#c8c0ff;font-size:24px;font-weight:900">⌘</span><span style="min-width:0;flex:1"><strong style="display:block;font-size:14px;font-weight:950">Abrir Terminal PRO</strong><small style="display:block;margin-top:2px;color:#b9c7df;font-size:10px">Python · PIP · arquivos · execução</small></span><b style="font-size:23px;color:#a9f5ee">→</b></a><div class="bv-home-section-label">ACESSO RÁPIDO</div><div class="bv-home-shortcuts"><button class="bv-home-shortcut" type="button" data-bv-go="fila"><span class="bv-home-shortcut-icon">☷</span><span><strong>Minha fila</strong><small>Acompanhe seus vídeos</small></span><b>›</b></button><button class="bv-home-shortcut" type="button" data-bv-go="buscar"><span class="bv-home-shortcut-icon">⌕</span><span><strong>Pesquisar</strong><small>Vídeos e canais</small></span><b>›</b></button><button class="bv-home-shortcut" type="button" data-bv-go="ferramentas"><span class="bv-home-shortcut-icon">✦</span><span><strong>Ferramentas</strong><small>Mais recursos do MEDIABOX</small></span><b>›</b></button></div><div class="bv-home-footnote"><span>MEDIABOX</span><span>VIDEO HUB</span></div>';
  if(hero)hero.remove();
  addPage("inicio","Início",[dashboard]);
  addPage("baixar","Baixar vídeo",[download]);
@@ -1991,10 +2241,13 @@ document.addEventListener("click",async evento=>{
  accountIntro.className="bv-dashboard";
  accountIntro.innerHTML='<div class="bv-dashboard-kicker">MEDIABOX · ÁREA PESSOAL</div><h2>Conta e progresso</h2><p>Acompanhe suas conquistas e abra a prévia avançada dos seus arquivos neste dispositivo.</p>';
  if(accountLinks)accountLinks.classList.add("bv-account-links");
+ const videoEditorLink=document.createElement("section");
+ videoEditorLink.className="card";
+ videoEditorLink.innerHTML='<div class="section-head"><div class="section-icon">🎬</div><div><h2>Editor de vídeo</h2><p>Shorts, Reels, TikTok, Feed e YouTube com prévia e exportação MP4.</p></div></div><a class="primary" href="/editor-video" style="display:block;text-align:center;text-decoration:none;padding:15px;border-radius:14px">Abrir MEDIABOX Studio</a>';
  const equalizerLink=document.createElement("section");
  equalizerLink.className="card";
  equalizerLink.innerHTML='<div class="section-head"><div class="section-icon">🎚️</div><div><h2>Equalizador de áudio</h2><p>Equalizador PRO de 10 bandas, prévia e exportação.</p></div></div><a class="primary" href="/ferramentas/equalizador" style="display:block;text-align:center;text-decoration:none;padding:15px;border-radius:14px">Abrir Equalizador PRO</a>';
- addPage("ferramentas","Ferramentas",[toolsIntro,maths,browser,equalizerLink,legal,footer]);
+ addPage("ferramentas","Ferramentas",[toolsIntro,maths,browser,videoEditorLink,equalizerLink,legal,footer]);
  if(accountControls)accountControls.classList.add("bv-account-actions");
  addPage("conta","Conta e conquistas",[accountIntro,settingsButton,accountControls,accountLinks]);
  const reviewCard=document.createElement("section");reviewCard.className="card";reviewCard.id="bv-reviews";
@@ -2952,7 +3205,7 @@ window.addEventListener("unhandledrejection",evento=>{
     detalhes:erro&&erro.stack||"Falha assíncrona sem tratamento."
   });
 });
-$("form").onsubmit=async e=>{e.preventDefault();$("btn").disabled=true;$("btn").textContent="Processando vídeo...";$("download-link").hidden=true;$("download-link").removeAttribute("href");const previaInicial=$("download-preview");previaInicial.pause();previaInicial.hidden=true;previaInicial.style.display="none";previaInicial.removeAttribute("src");previaInicial.load();$("err").textContent="";$("percent").textContent="0%";$("fill").style.width="0%";$("status").textContent="Preparando seu download...";try{let r=await fetch("/start",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:$("url").value,plataforma:$("plat").value,formato:$("fmt").value,marca_dagua:$("watermark").value!=="nao",marca_tipo:$("watermark").value,posicao_marca:$("watermark-position").value,marca_x:Number($("watermark-x").value),marca_y:Number($("watermark-y").value)})});let d=await r.json();if(!r.ok)throw Error(d.erro);if(timer)clearInterval(timer);await status();timer=setInterval(status,500)}catch(x){$("err").textContent=x.message;mostrarSusto(x.message);$("btn").disabled=false;$("btn").textContent="Iniciar download"}};
+$("form").onsubmit=async e=>{e.preventDefault();$("btn").disabled=true;$("btn").textContent="Processando vídeo...";$("download-link").hidden=true;$("download-link").removeAttribute("href");const previaInicial=$("download-preview");previaInicial.pause();previaInicial.hidden=true;previaInicial.style.display="none";previaInicial.removeAttribute("src");previaInicial.load();$("err").textContent="";$("percent").textContent="0%";$("fill").style.width="0%";$("status").textContent="Preparando seu download...";try{let r=await fetch("/start",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:$("url").value,plataforma:$("plat").value,formato:$("fmt").value,marca_dagua:$("watermark").value!=="nao",marca_tipo:$("watermark").value,posicao_marca:$("watermark-position").value,marca_x:Number($("watermark-x").value),marca_y:Number($("watermark-y").value),proporcao:$("social-ratio").value,enquadramento:$("social-framing").value})});let d=await r.json();if(!r.ok)throw Error(d.erro);if(timer)clearInterval(timer);await status();timer=setInterval(status,500)}catch(x){$("err").textContent=x.message;mostrarSusto(x.message);$("btn").disabled=false;$("btn").textContent="Iniciar download"}};
 async function status(){try{
 let r=await fetch("/status?_="+Date.now(),{cache:"no-store"}),d=await r.json();
 let pct=Math.max(0,Math.min(100,Number(d.progresso)||0));
@@ -3213,6 +3466,11 @@ controlarAtualizacaoAoVivo();
 
 $("yt").onsubmit=async e=>{e.preventDefault();let o=$("ytout");o.textContent="Pesquisando...";try{let r=await fetch("/search/youtube",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({termo:$("term").value})}),d=await r.json();if(!r.ok)throw Error(d.erro);o.replaceChildren();if(!d.resultados.length){o.textContent="Nenhum resultado encontrado.";return}d.resultados.forEach(x=>{let el=document.createElement("div");el.className="item";let t=document.createElement("div");t.textContent=x.titulo;let s=document.createElement("div");s.className="small";s.textContent=[x.tipo,x.duracao].filter(Boolean).join(" · ");let a=document.createElement("a");a.href=x.url;a.target="_blank";a.rel="noopener";a.textContent="Abrir resultado";let b=document.createElement("button");b.className="secondary";b.textContent="Usar este link";b.onclick=()=>{$("url").value=x.url;$("plat").value="youtube";window.scrollTo({top:0,behavior:"smooth"})};el.append(t,s,a,b);o.append(el)})}catch(x){o.textContent=x.message;mostrarSusto(x.message)}};
 </script></body></html>"""
+
+# Integração modular do MEDIABOX AI Studio.
+import mediabox_ai_ui
+HTML = mediabox_ai_ui.integrate(HTML)
+
 
 @app.get("/manifest.webmanifest")
 def bluevision_manifest():
@@ -3787,6 +4045,12 @@ def start():
         if posicao_marca not in posicoes_validas: return jsonify({"erro": "Posição da marca d'água inválida."}), 400
         if formato not in FORMATOS: return jsonify({"erro": "Formato inválido."}), 400
         if plataforma not in PLATAFORMAS: return jsonify({"erro": "Plataforma inválida."}), 400
+        proporcao = d.get("proporcao", "original")
+        enquadramento = d.get("enquadramento", "blur")
+        if proporcao not in {"original", "shorts", "reels", "tiktok", "feed4x5", "quadrado", "youtube"}:
+            return jsonify({"erro": "Formato de publicação inválido."}), 400
+        if enquadramento not in {"fit", "blur", "fill"}:
+            return jsonify({"erro": "Enquadramento inválido."}), 400
         with lock:
             if estado["ativo"] or fila_running: return jsonify({"erro": "Já existe um download ou uma fila em andamento."}), 409
             estado.update(ativo=True, progresso=0, status="Download iniciado.", arquivo="", erro="", plataforma=plataforma)
@@ -3794,7 +4058,7 @@ def start():
         registrar_evento(usuario, "download_iniciado", platform=plataforma, details=url[:250])
         threading.Thread(
             target=baixar,
-            args=(url, formato, plataforma, usuario, marca_dagua, posicao_marca, marca_x, marca_y, marca_tipo),
+            args=(url, formato, plataforma, usuario, marca_dagua, posicao_marca, marca_x, marca_y, marca_tipo, proporcao, enquadramento),
             daemon=True
         ).start()
         return jsonify({"ok": True})
@@ -4080,6 +4344,10 @@ def search_instagram_route():
         log.exception("Erro na consulta do Instagram")
         return jsonify({"erro": str(e)}), 500
 
+# MEDIABOX TERMINAL PRO: editor, workspaces, files, dependencies and isolated execution API.
+import terminal_pro
+terminal_pro.register(app)
+
 if __name__ == "__main__":
     print("=" * 42)
     print(APP_NAME)
@@ -4190,6 +4458,9 @@ r5.innerText=a===0?(b===c?"Infinitas soluções":"Sem solução"):"x = "+((c-b)/
 
 
 
+
+
+# As rotas do MEDIABOX Studio já são registradas por admin_control.inicializar().
 
 
 if __name__ == "__main__":

@@ -1,7 +1,11 @@
 Flask
 Werkzeug
-yt-dlp==2026.10.26
+yt-dlp[default]==2026.10.26
+deno==2.9.8
 requests
 gunicorn
 imageio-ffmpeg
 curl_cffi==0.16.0
+SQLAlchemy>=2.0,<3.0
+psycopg[binary]>=3.2,<4.0
+boto3>=1.35,<2

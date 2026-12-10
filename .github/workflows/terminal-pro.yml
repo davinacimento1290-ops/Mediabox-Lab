@@ -1,0 +1,33 @@
+name: MEDIABOX Terminal PRO CI
+
+on:
+  push:
+    branches:
+      - feature/mediabox-ai-api-center
+    paths:
+      - "terminal_pro.py"
+      - "tests/test_terminal_pro.py"
+      - "requirements.txt"
+      - ".github/workflows/terminal-pro.yml"
+  pull_request:
+    paths:
+      - "terminal_pro.py"
+      - "tests/test_terminal_pro.py"
+      - "requirements.txt"
+      - ".github/workflows/terminal-pro.yml"
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install backend test dependencies
+        run: python -m pip install Flask requests "SQLAlchemy>=2,<3" "psycopg[binary]>=3.2,<4"
+      - name: Compile Python modules
+        run: python -m py_compile main.py terminal_pro.py tests/test_terminal_pro.py
+      - name: Test workspaces, file API, CSRF and package manager
+        run: python -m unittest discover -s tests -v

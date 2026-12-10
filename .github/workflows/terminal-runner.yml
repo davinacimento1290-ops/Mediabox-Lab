@@ -1,0 +1,31 @@
+name: MEDIABOX Terminal Runner CI
+
+on:
+  push:
+    branches:
+      - feature/mediabox-ai-api-center
+    paths:
+      - "terminal-runner/**"
+      - ".github/workflows/terminal-runner.yml"
+  pull_request:
+    paths:
+      - "terminal-runner/**"
+      - ".github/workflows/terminal-runner.yml"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terminal-runner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: terminal-runner/package.json
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Validate JavaScript syntax
+        run: npm run check
