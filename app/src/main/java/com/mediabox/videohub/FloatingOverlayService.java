@@ -90,7 +90,7 @@ public class FloatingOverlayService extends Service {
     public static final String ACTION_TOGGLE_PLAYBACK = "com.mediabox.videohub.TOGGLE_PLAYBACK";
     public static final String ACTION_NEXT_TRACK = "com.mediabox.videohub.NEXT_TRACK";
     public static final String ACTION_PREVIOUS_TRACK = "com.mediabox.videohub.PREVIOUS_TRACK";
-    private static final String BASE_URL = "https://mediabox-lab-staging.up.railway.app";
+    private static final String BASE_URL = "https://mediabox-lab-production.up.railway.app";
     private static final String CHANNEL_ID = "mediabox_floating_downloader";
     private static final int NOTIFICATION_ID = 4103;
 
