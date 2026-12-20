@@ -6,6 +6,7 @@ name: MEDIABOX Android APK
   push:
     branches:
       - main
+      - feature/mediabox-ai-api-center
     paths:
       - 'app/**'
       - 'powered_by_mediabox.png.b64'
