@@ -33,8 +33,8 @@ import android.widget.Toast;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
-    private static final String HOME_URL = "https://mediabox-lab-staging.up.railway.app/";
-    private static final String APP_HOST = "mediabox-lab-staging.up.railway.app";
+    private static final String HOME_URL = "https://mediabox-lab-production.up.railway.app/";
+    private static final String APP_HOST = "mediabox-lab-production.up.railway.app";
     private static final int REQUEST_WRITE_STORAGE = 4102;
     private static final int REQUEST_POST_NOTIFICATIONS = 4106;
 
