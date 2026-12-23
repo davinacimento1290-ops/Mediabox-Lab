@@ -33,6 +33,7 @@ import android.widget.Toast;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
+    // Android WebView and floating downloader use the production MEDIABOX host.
     private static final String HOME_URL = "https://mediabox-lab-production.up.railway.app/";
     private static final String APP_HOST = "mediabox-lab-production.up.railway.app";
     private static final int REQUEST_WRITE_STORAGE = 4102;
