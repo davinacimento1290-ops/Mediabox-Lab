@@ -318,7 +318,6 @@ def inicializar(app, caminho_db, credenciais):
 
         for key, label in (
             ("YOUTUBE_API_KEY", "YouTube Data API"),
-            ("GEMINI_API_KEY", "Gemini API"),
             ("MEDIABOX_ADMIN_USERNAME", "Usuário admin por variável"),
             ("MEDIABOX_ADMIN_PASSWORD_HASH", "Hash admin por variável"),
         ):

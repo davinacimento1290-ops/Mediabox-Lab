@@ -5,6 +5,7 @@ name: MEDIABOX-Lab — Build do site
   push:
     branches:
       - main
+      - feature/mediabox-ai-api-center
     paths:
       - '**.py'
       - 'requirements.txt'
@@ -61,6 +62,7 @@ jobs:
               ("/", 200),
               ("/matematica", 200),
               ("/status", 200),
+              ("/editor-video", 200),
           ]
 
           for path, expected in checks:
@@ -69,8 +71,95 @@ jobs:
                   f"{path}: esperado {expected}, recebido {response.status_code}"
               )
               print(f"OK {path}: HTTP {response.status_code}")
+              if path == "/editor-video":
+                  page = response.get_data(as_text=True)
+                  for feature in ("YouTube Shorts", "Instagram Reels", "TikTok", "feed4x5", "enquadramento", "targetInfo"):
+                      assert feature in page, f"Editor sem recurso esperado: {feature}"
+                  print("OK editor: presets, enquadramento e seletor de resolução")
 
-          print("Inicialização e rotas essenciais validadas.")
+          home = client.get("/").get_data(as_text=True)
+          assert "Abrir MEDIABOX Studio" in home, "Atalho do editor ausente na página principal"
+          for feature in ("FORMATO DE PUBLICAÇÃO", "YouTube Shorts", "Instagram Reels", "Fundo desfocado", "social-ratio", "social-framing"):
+              assert feature in home, f"Download principal sem seletor: {feature}"
+          assert "Downloads usam a URL HTTPS assinada diretamente" in home
+          assert "URL.createObjectURL(arquivo)" not in home, "Download ainda converte o link HTTPS em blob"
+          print("OK download principal: presets sociais fora do editor e link HTTPS direto para o Android")
+          print("Inicialização, rotas, editor e download principal validados.")
+          PY
+
+      - name: Testar exportação real 1080p Shorts com FFmpeg
+        env:
+          MEDIABOX_SECRET_KEY: github-actions-test-key-not-for-production
+          MEDIABOX_STORAGE_DIR: ${{ runner.temp }}/mediabox-export-test
+          PORT: '5000'
+        run: |
+          python - <<'PY'
+          import os
+          import subprocess
+          import time
+          from pathlib import Path
+
+          import imageio_ffmpeg
+          from main import app, PASTA, formatar_video_social
+
+          os.makedirs(PASTA, exist_ok=True)
+          ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+          source = Path(PASTA) / "ci-source.mp4"
+          subprocess.run([
+              ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+              "-f", "lavfi", "-i", "color=c=red:s=320x240:r=24:d=1",
+              "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source)
+          ], check=True, timeout=45)
+
+          app.config.update(TESTING=True)
+          client = app.test_client()
+          with source.open("rb") as video:
+              response = client.post(
+                  "/editor-video/exportar",
+                  data={
+                      "video": (video, "ci-source.mp4"),
+                      "inicio": "0", "fim": "1",
+                      "qualidade": "1080", "proporcao": "shorts",
+                      "enquadramento": "blur", "filtro": "none",
+                      "brilho": "100", "contraste": "100",
+                      "saturacao": "100", "velocidade": "1",
+                      "camadas": "[]", "nome": "ci_shorts_export"
+                  },
+                  content_type="multipart/form-data"
+              )
+          assert response.status_code == 202, response.get_data(as_text=True)
+          job_id = response.get_json()["job_id"]
+          state = None
+          for _ in range(240):
+              state = client.get("/editor-video/status/" + job_id).get_json()
+              if state.get("status") in {"done", "error"}:
+                  break
+              time.sleep(0.25)
+          assert state and state.get("status") == "done", state
+          output = Path(PASTA) / state["nome"]
+          assert output.is_file() and output.stat().st_size > 1024
+          probe = subprocess.run(
+              [ffmpeg, "-hide_banner", "-i", str(output), "-f", "null", "-"],
+              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+              text=True, timeout=45
+          )
+          assert probe.returncode == 0, probe.stderr[-1500:]
+          assert "1080x1920" in probe.stderr, probe.stderr[-2500:]
+          download = client.get(state["url"])
+          assert download.status_code == 200 and download.data, "Download do MP4 exportado falhou"
+          print("OK exportação real do editor: Shorts 1080x1920, MP4 decodificável e download HTTP 200")
+
+          social_output = Path(formatar_video_social(str(source), "shorts", "blur"))
+          probe_social = subprocess.run(
+              [ffmpeg, "-hide_banner", "-i", str(social_output), "-f", "null", "-"],
+              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=90
+          )
+          assert probe_social.returncode == 0, probe_social.stderr[-1500:]
+          assert "1080x1920" in probe_social.stderr, probe_social.stderr[-2500:]
+          print("OK download sem editor: conversão direta para Shorts 1080x1920 com fundo desfocado")
+          social_output.unlink(missing_ok=True)
+          source.unlink(missing_ok=True)
+          output.unlink(missing_ok=True)
           PY
 
       - name: Preparar pacote do site

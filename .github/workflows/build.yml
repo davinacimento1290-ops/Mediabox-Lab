@@ -6,6 +6,7 @@ name: MEDIABOX Android APK
   push:
     branches:
       - main
+      - feature/mediabox-ai-api-center
     paths:
       - 'app/**'
       - 'powered_by_mediabox.png.b64'
@@ -56,7 +57,7 @@ jobs:
           test -f app/build.gradle
           test -f app/src/main/AndroidManifest.xml
           test -f app/src/main/java/com/mediabox/videohub/MainActivity.java
-          grep -q 'https://mediabox-lab-staging.up.railway.app/' app/src/main/java/com/mediabox/videohub/MainActivity.java
+          grep -q 'https://mediabox-lab-production.up.railway.app/' app/src/main/java/com/mediabox/videohub/MainActivity.java
           echo "Estrutura Android e endereço MEDIABOX conferidos."
 
       - name: Compilar APK
